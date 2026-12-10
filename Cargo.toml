@@ -1,0 +1,30 @@
+[package]
+name = "s3ui"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+chrono = "0.4"
+futures-channel = "0.3"
+gpui = { version = "0.2.2", features = ["runtime_shaders"] }
+gpui-component = "0.5.1"
+hmac = "0.12"
+mime_guess = "2"
+percent-encoding = "2"
+quick-xml = { version = "0.42", features = ["serialize"] }
+rust-embed = { version = "8", features = ["debug-embed"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"
+
+[dev-dependencies]
+ureq = { version = "3", default-features = false, features = ["_test"] }

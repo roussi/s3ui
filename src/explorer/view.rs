@@ -1,0 +1,1124 @@
+use gpui_component::{
+    Disableable, Icon, Sizable,
+    button::{Button, ButtonVariants},
+    checkbox::Checkbox,
+    input::Input,
+};
+
+use gpui::prelude::FluentBuilder;
+
+use super::*;
+
+const TEXT: u32 = 0x18263b;
+const MUTED: u32 = 0x596a81;
+const LINE: u32 = 0xe0e7f0;
+const SIDE: u32 = 0xf3f6fa;
+const CANVAS: u32 = 0xffffff;
+const WASH: u32 = 0xf8fafd;
+const BLUE: u32 = 0x285cce;
+const SELECTED: u32 = 0xe8f0ff;
+const ERROR: u32 = 0xa33445;
+
+impl Render for Explorer {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let compact = window.viewport_size().width < px(1000.);
+        let blocked = self.form.as_ref().is_some_and(|form| form.saving);
+        let content = match &self.form {
+            Some(form) => self.connection_form(form, cx).into_any_element(),
+            None => self.workspace(compact, cx).into_any_element(),
+        };
+        div()
+            .size_full()
+            .flex()
+            .bg(rgb(CANVAS))
+            .text_color(rgb(TEXT))
+            .text_size(px(13.))
+            .track_focus(&self.focus)
+            .key_context("Explorer")
+            .tab_group()
+            .on_action(cx.listener(|this, _: &Search, window, cx| {
+                if this.form.is_none() {
+                    this.search.update(cx, |input, cx| input.focus(window, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Reload, _, cx| {
+                if this.form.is_none() {
+                    this.fetch(false, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Up, window, cx| {
+                if this.form.is_none() {
+                    this.up(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Upload, _, cx| this.upload_prompt(cx)))
+            .on_action(cx.listener(|this, _: &Previous, window, cx| {
+                if this.focus.is_focused(window) && this.form.is_none() {
+                    this.step(false, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Next, window, cx| {
+                if this.focus.is_focused(window) && this.form.is_none() {
+                    this.step(true, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Open, window, cx| {
+                if this.focus.is_focused(window)
+                    && this.form.is_none()
+                    && let Some(entry) = this.selected_entry().cloned()
+                {
+                    this.select(entry, true, window, cx);
+                }
+            }))
+            .on_action(cx.listener(move |this, _: &Deselect, window, cx| {
+                if blocked {
+                    return;
+                }
+                if this.form.take().is_none() {
+                    this.selected = None;
+                }
+                this.focus.focus(window);
+                cx.notify();
+            }))
+            .child(self.sidebar(compact, blocked, cx))
+            .child(content)
+    }
+}
+
+impl Explorer {
+    fn sidebar(&self, compact: bool, blocked: bool, cx: &Context<Self>) -> Div {
+        div()
+            .w(px(if compact { 192. } else { 228. }))
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .bg(rgb(SIDE))
+            .border_r_1()
+            .border_color(rgb(LINE))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(63.))
+                    .px_4()
+                    .gap_3()
+                    .child(
+                        div()
+                            .size(px(33.))
+                            .rounded(px(9.))
+                            .bg(rgb(BLUE))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(rgb(CANVAS))
+                            .child(icon("blocks", 18.)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(px(17.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("S3UI"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(MUTED))
+                                    .child("Object storage"),
+                            ),
+                    ),
+            )
+            .child(
+                div().px_3().pb_5().child(
+                    Button::new("upload")
+                        .primary()
+                        .w_full()
+                        .h(px(36.))
+                        .rounded(px(7.))
+                        .icon(kit_icon("arrow-up-from-line"))
+                        .label("Upload files")
+                        .disabled(
+                            blocked
+                                || self.form.is_some()
+                                || self.upload_target().is_none()
+                                || self.transferring(),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.upload_prompt(cx))),
+                ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .px_3()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .pl_2()
+                            .mb_1()
+                            .child(side_label("Connections")),
+                    )
+                    .child(
+                        div()
+                            .id("connections")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .children(self.connections.iter().map(|connection| {
+                                let id = connection.id.clone();
+                                let edit_id = id.clone();
+                                let active = self.active.as_ref() == Some(&id);
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        nav_row(
+                                            SharedString::from(format!("connection-{id}")),
+                                            "database",
+                                            connection.name.clone(),
+                                            active,
+                                            blocked,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.activate(Some(id.clone()), window, cx)
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        icon_button(
+                                            SharedString::from(format!(
+                                                "edit-connection-{edit_id}"
+                                            )),
+                                            "pencil",
+                                            "Edit connection",
+                                        )
+                                        .disabled(blocked)
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.edit(Some(edit_id.clone()), window, cx)
+                                            }),
+                                        ),
+                                    )
+                            }))
+                            .child(
+                                nav_row("add-connection", "plus", "Add connection", false, blocked)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.edit(None, window, cx)
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .mx_3()
+                    .pt_3()
+                    .pb_3()
+                    .child(
+                        nav_row(
+                            "demo",
+                            "flask-conical",
+                            "Sample bucket",
+                            self.active.is_none() && self.form.is_none(),
+                            blocked,
+                        )
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.activate(None, window, cx)),
+                        ),
+                    ),
+            )
+    }
+
+    fn workspace(&self, compact: bool, cx: &Context<Self>) -> Stateful<Div> {
+        let selected = self.selected_entry();
+        let loc = self.location.clone();
+        let demo = self.active.is_none();
+        let name = loc.bucket.clone().unwrap_or_else(|| "Buckets".into());
+        let title = if loc.prefix.is_empty() {
+            name.clone()
+        } else {
+            loc.prefix
+                .strip_suffix('/')
+                .unwrap_or(&loc.prefix)
+                .rsplit('/')
+                .next()
+                .filter(|part| !part.is_empty())
+                .unwrap_or("(empty prefix)")
+                .to_string()
+        };
+        let details = if demo {
+            "Sample data · Read-only".to_owned()
+        } else if let Some(connection) = self.active_connection() {
+            format!("{} · {}", connection.name, connection.region)
+        } else {
+            String::new()
+        };
+        let entries = self.visible_entries(cx);
+        let count = if entries.len() == self.entries.len() {
+            format!(
+                "{} {}",
+                entries.len(),
+                if entries.len() == 1 { "item" } else { "items" }
+            )
+        } else {
+            format!("{} of {} items", entries.len(), self.entries.len())
+        };
+        let supports_drop = self.upload_target().is_some() && !self.transferring();
+        div().id("workspace").flex_1().min_w_0().h_full().flex().flex_col()
+            .when(supports_drop, |d| {
+                d.drag_over::<ExternalPaths>(|s, _, _, _| s.bg(rgb(0xf1f6ff)))
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                        if let Some(target) = this.upload_target() {
+                            this.upload(paths.paths().to_vec(), target, cx);
+                        }
+                    }))
+            })
+            .child(self.toolbar(cx))
+            .child(
+                div().flex_1().min_h_0().flex()
+                    .child(
+                        div().flex_1().min_w_0().flex().flex_col()
+                            .child(
+                                div().px_6().py_5().flex().items_center().justify_between().gap_3()
+                                    .child(div().min_w_0().flex().flex_col().gap_1()
+                                        .child(div().truncate().text_size(px(27.)).font_weight(FontWeight::SEMIBOLD).child(title))
+                                        .child(div().text_size(px(12.)).truncate().text_color(rgb(MUTED)).child(details)))
+                                    .child(Button::new("download").outline().icon(kit_icon("arrow-down-to-line"))
+                                        .label("Download").small()
+                                        .disabled(demo || self.transferring() || !selected.is_some_and(|e| e.kind == Kind::Object))
+                                        .on_click(cx.listener(|this, _, window, cx| this.download(window, cx)))),
+                            )
+                            .when(!self.grid, |d| d.child(self.table_header(compact, cx)))
+                            .child(
+                                div().id("items").flex_1().min_h_0().overflow_y_scroll()
+                                    .track_scroll(&self.scroll)
+                                    .when(self.loading && self.entries.is_empty(), |d| d.child(loading_rows()))
+                                    .when_some(self.error.as_deref(), |d, error| {
+                                        d.child(div().px_6().py_3().flex().items_center().gap_3().text_color(rgb(ERROR))
+                                            .child(icon("circle-alert", 16.))
+                                            .child(div().flex_1().child(error.to_owned()))
+                                            .child(Button::new("retry").small().outline().label("Retry")
+                                                .on_click(cx.listener(|this, _, _, cx| this.fetch(this.next.is_some(), cx)))))
+                                    })
+                                    .when(entries.is_empty() && !self.loading && self.error.is_none(), |d| {
+                                        let filtered = !self.search.read(cx).value().trim().is_empty();
+                                        let (title, hint) = if filtered {
+                                            ("No matching items", "Change the filter or load more items.")
+                                        } else if loc.bucket.is_none() {
+                                            ("No buckets found", "Create a bucket in your provider, or edit the connection to open a bucket by name.")
+                                        } else {
+                                            ("This folder is empty", "Upload files here to get started.")
+                                        };
+                                        d.child(empty_state(if filtered { "search" } else { "folder" }, title, hint))
+                                    })
+                                    .when(!entries.is_empty(), |d| {
+                                        if self.grid {
+                                            d.child(div().flex().flex_wrap().gap_3().px_6().py_2()
+                                                .children(entries.iter().map(|e| self.entry(e, true, compact, cx))))
+                                        } else {
+                                            d.children(entries.iter().map(|e| self.entry(e, false, compact, cx)))
+                                        }
+                                    })
+                                    .when(self.next.is_some(), |d| d.child(div().py_3().flex().justify_center()
+                                        .child(Button::new("load-more").small().outline().label(if self.loading { "Loading…" } else { "Load more" })
+                                            .disabled(self.loading)
+                                            .on_click(cx.listener(|this, _, _, cx| this.fetch(true, cx)))))),
+                            ),
+                    )
+                    .when(self.inspector, |d| d.child(self.inspector(selected, compact, cx))),
+            )
+            .when_some(self.transfer.as_ref(), |d, transfer| d.child(self.transfer_bar(transfer, cx)))
+            .child(
+                div().h(px(33.)).flex_shrink_0().px_5().flex().items_center().justify_between()
+                    .border_t_1().border_color(rgb(LINE)).bg(rgb(WASH)).text_size(px(11.)).text_color(rgb(MUTED))
+                    .child(if self.loading { "Loading…".to_string() } else if self.next.is_some() { format!("{count} loaded") } else { count })
+                    .child(div().flex().items_center().gap_2().child(icon(if demo { "flask-conical" } else { "database" }, 12.))
+                        .child(if demo { "Sample bucket" } else { "S3 connection" })),
+            )
+    }
+
+    fn toolbar(&self, cx: &Context<Self>) -> Div {
+        let mut breadcrumb = div()
+            .flex()
+            .items_center()
+            .min_w_0()
+            .overflow_hidden()
+            .gap_1();
+        if self.can_list_buckets() {
+            breadcrumb = breadcrumb.child(crumb("crumb-buckets", "Buckets").on_click(
+                cx.listener(|this, _, window, cx| this.navigate(Location::default(), window, cx)),
+            ));
+            if self.location.bucket.is_some() {
+                breadcrumb = breadcrumb.child(chevron());
+            }
+        }
+        if let Some(bucket) = self.location.bucket.clone() {
+            let root = Location {
+                bucket: Some(bucket.clone()),
+                prefix: String::new(),
+            };
+            breadcrumb = breadcrumb.child(crumb("crumb-root", bucket).on_click(
+                cx.listener(move |this, _, window, cx| this.navigate(root.clone(), window, cx)),
+            ));
+            let parts = self
+                .location
+                .prefix
+                .strip_suffix('/')
+                .unwrap_or(&self.location.prefix);
+            if !self.location.prefix.is_empty() {
+                let mut prefix = String::new();
+                for (i, part) in parts.split('/').enumerate() {
+                    prefix.push_str(part);
+                    prefix.push('/');
+                    let target = Location {
+                        bucket: self.location.bucket.clone(),
+                        prefix: prefix.clone(),
+                    };
+                    breadcrumb = breadcrumb.child(chevron()).child(
+                        crumb(
+                            ("crumb", i),
+                            if part.is_empty() {
+                                "(empty prefix)"
+                            } else {
+                                part
+                            }
+                            .to_owned(),
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| this.navigate(target.clone(), window, cx),
+                        )),
+                    );
+                }
+            }
+        }
+        div()
+            .flex()
+            .items_center()
+            .h(px(62.))
+            .flex_shrink_0()
+            .px_4()
+            .gap_3()
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .bg(rgb(CANVAS))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        icon_button("back", "chevron-left", "Back")
+                            .disabled(self.history.is_empty())
+                            .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
+                    )
+                    .child(
+                        icon_button("up", "arrow-up", "Parent folder")
+                            .disabled(
+                                self.location.prefix.is_empty()
+                                    && (!self.can_list_buckets() || self.location.bucket.is_none()),
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| this.up(window, cx))),
+                    )
+                    .child(
+                        icon_button("refresh", "rotate-cw", "Refresh")
+                            .disabled(self.loading)
+                            .on_click(cx.listener(|this, _, _, cx| this.fetch(false, cx))),
+                    ),
+            )
+            .child(div().w(px(1.)).h(px(23.)).bg(rgb(LINE)).flex_shrink_0())
+            .child(div().flex_1().min_w_0().child(breadcrumb))
+            .child(
+                div()
+                    .w(px(160.))
+                    .flex_shrink_0()
+                    .child(Input::new(&self.search).small().prefix(kit_icon("search"))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .rounded(px(7.))
+                    .bg(rgb(SIDE))
+                    .p(px(2.))
+                    .child(
+                        view_button("list-view", "list", "List view", !self.grid).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.grid = false;
+                                this.scroll.set_offset(Point::default());
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        view_button("grid-view", "layout-grid", "Icon view", self.grid).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.grid = true;
+                                this.scroll.set_offset(Point::default());
+                                cx.notify();
+                            }),
+                        ),
+                    ),
+            )
+            .child(
+                view_button("details", "panel-right", "Toggle details", self.inspector).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.inspector = !this.inspector;
+                        cx.notify();
+                    }),
+                ),
+            )
+    }
+
+    fn table_header(&self, compact: bool, cx: &Context<Self>) -> Div {
+        let columns = [
+            (Sort::Name, "Name", 0.),
+            (Sort::Kind, "Kind", 103.),
+            (Sort::Size, "Size", if compact { 77. } else { 105. }),
+            (Sort::Modified, "Modified", if compact { 99. } else { 132. }),
+        ];
+        div()
+            .flex()
+            .items_center()
+            .h(px(35.))
+            .px_6()
+            .bg(rgb(WASH))
+            .border_y_1()
+            .border_color(rgb(LINE))
+            .children(
+                columns
+                    .into_iter()
+                    .filter(|(sort, _, _)| !compact || *sort != Sort::Kind)
+                    .map(|(sort, name, width)| {
+                        let current = self.sort == sort;
+                        div()
+                            .id(name)
+                            .flex()
+                            .items_center()
+                            .h_full()
+                            .gap_1()
+                            .cursor_pointer()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(if current { TEXT } else { MUTED }))
+                            .when(width == 0., |d| d.flex_1().min_w_0())
+                            .when(width != 0., |d| d.w(px(width)).flex_shrink_0())
+                            .child(name)
+                            .when(current, |d| {
+                                d.child(icon(
+                                    if self.ascending {
+                                        "arrow-up"
+                                    } else {
+                                        "arrow-down"
+                                    },
+                                    11.,
+                                ))
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| this.sort_by(sort, cx)))
+                    }),
+            )
+    }
+
+    fn entry(&self, entry: &Entry, grid: bool, compact: bool, cx: &Context<Self>) -> Stateful<Div> {
+        let target = entry.clone();
+        let name = entry.name().to_owned();
+        let marker = entry_marker(entry, if grid { 40. } else { 28. });
+        let active = self
+            .selected
+            .as_ref()
+            .is_some_and(|(kind, key)| entry.kind == *kind && entry.key == *key);
+        let row = div()
+            .id(SharedString::from(format!(
+                "entry-{}:{}",
+                entry.kind as u8, entry.key
+            )))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(if active { SELECTED } else { WASH })))
+            .when(active, |d| d.bg(rgb(SELECTED)))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.select(target.clone(), event.click_count() > 1, window, cx)
+            }));
+        if grid {
+            row.w(px(136.))
+                .h(px(108.))
+                .px_2()
+                .gap_2()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .rounded(px(9.))
+                .border_1()
+                .border_color(rgb(if active { 0xb9cffb } else { LINE }))
+                .child(marker)
+                .child(div().w_full().text_center().truncate().child(name))
+        } else {
+            row.flex()
+                .items_center()
+                .h(px(43.))
+                .px_6()
+                .border_b_1()
+                .border_color(rgb(0xeff3f8))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .pr_2()
+                        .child(marker)
+                        .child(div().truncate().font_weight(FontWeight::MEDIUM).child(name)),
+                )
+                .when(!compact, |d| d.child(table_value(entry_kind(entry), 103.)))
+                .child(table_value(
+                    if entry.kind == Kind::Object {
+                        bytes(entry.size)
+                    } else {
+                        "—".into()
+                    },
+                    if compact { 77. } else { 105. },
+                ))
+                .child(table_value(
+                    storage::format_date(&entry.modified),
+                    if compact { 99. } else { 132. },
+                ))
+        }
+    }
+
+    fn inspector(&self, selected: Option<&Entry>, compact: bool, cx: &Context<Self>) -> Div {
+        let fallback = if self.location.prefix.is_empty() {
+            Entry {
+                key: self
+                    .location
+                    .bucket
+                    .clone()
+                    .unwrap_or_else(|| "Buckets".into()),
+                kind: Kind::Bucket,
+                size: 0,
+                modified: String::new(),
+            }
+        } else {
+            Entry {
+                key: self.location.prefix.clone(),
+                kind: Kind::Prefix,
+                size: 0,
+                modified: String::new(),
+            }
+        };
+        let entry = selected.unwrap_or(&fallback);
+        let name = entry.name().to_owned();
+        let address = match (entry.kind, self.location.bucket.as_deref()) {
+            (Kind::Bucket, _) if selected.is_some() || self.location.bucket.is_some() => {
+                format!("s3://{}", entry.key)
+            }
+            (_, Some(bucket)) => format!("s3://{bucket}/{}", entry.key),
+            _ => String::new(),
+        };
+        div()
+            .w(px(if compact { 190. } else { 232. }))
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .border_l_1()
+            .border_color(rgb(LINE))
+            .bg(rgb(WASH))
+            .child(
+                div()
+                    .h(px(50.))
+                    .flex_shrink_0()
+                    .px_4()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .border_b_1()
+                    .border_color(rgb(LINE))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Details"))
+                    .child(icon_button("close-details", "x", "Hide details").on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.inspector = false;
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .child(
+                div()
+                    .id("details-content")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p_4()
+                    .child(entry_marker(entry, 46.))
+                    .child(
+                        div()
+                            .mt_3()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .mt_1()
+                            .text_size(px(11.))
+                            .text_color(rgb(MUTED))
+                            .child(entry_kind(entry)),
+                    )
+                    .child(div().my_4().h(px(1.)).bg(rgb(LINE)))
+                    .when(!address.is_empty(), |d| {
+                        d.child(detail("S3 path", address.clone())).child(
+                            Button::new("copy-path")
+                                .small()
+                                .outline()
+                                .label("Copy path")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        address.clone(),
+                                    ));
+                                    if !this.transferring() {
+                                        this.report("Path copied", address.clone(), false);
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                    })
+                    .when(entry.kind == Kind::Object, |d| {
+                        d.child(detail("Size", bytes(entry.size)))
+                            .child(detail("Modified", storage::format_date(&entry.modified)))
+                    })
+                    .when(selected.is_none(), |d| {
+                        d.child(
+                            div()
+                                .pt_3()
+                                .text_size(px(12.))
+                                .text_color(rgb(MUTED))
+                                .child("Select an item to see its details."),
+                        )
+                    }),
+            )
+    }
+
+    fn transfer_bar(&self, transfer: &Transfer, cx: &Context<Self>) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_4()
+            .py_2()
+            .flex_shrink_0()
+            .border_t_1()
+            .border_color(rgb(LINE))
+            .bg(rgb(if transfer.error { 0xfff3f5 } else { 0xf0f6ff }))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(rgb(if transfer.error { ERROR } else { BLUE }))
+                    .child(icon(
+                        if transfer.error {
+                            "circle-alert"
+                        } else if transfer.running {
+                            "arrow-up-from-line"
+                        } else {
+                            "circle-check"
+                        },
+                        16.,
+                    )),
+            )
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .flex_shrink_0()
+                    .child(transfer.title.clone()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(rgb(MUTED))
+                    .child(transfer.detail.clone()),
+            )
+            .when(!transfer.running, |d| {
+                d.child(
+                    icon_button("dismiss-transfer", "x", "Dismiss").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.transfer = None;
+                            cx.notify();
+                        },
+                    )),
+                )
+            })
+    }
+
+    fn connection_form(&self, form: &Form, cx: &Context<Self>) -> Stateful<Div> {
+        div()
+            .id("connection-editor")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_y_scroll()
+            .bg(rgb(CANVAS))
+            .child(
+                div()
+                    .mx_auto()
+                    .w_full()
+                    .max_w(px(620.))
+                    .px_6()
+                    .py_6()
+                    .child(
+                        div()
+                            .text_size(px(26.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(if form.editing.is_some() {
+                                "Edit connection"
+                            } else {
+                                "Add connection"
+                            }),
+                    )
+                    .child(
+                        div()
+                            .mt_1()
+                            .mb_5()
+                            .text_color(rgb(MUTED))
+                            .child("Connect to Amazon S3 or another S3-compatible service."),
+                    )
+                    .child(form_field("Connection name", &form.name, form.saving))
+                    .child(form_field("Endpoint URL", &form.endpoint, form.saving))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_4()
+                            .child(div().w(px(166.)).child(form_field(
+                                "Region",
+                                &form.region,
+                                form.saving,
+                            )))
+                            .child(div().flex_1().min_w_0().child(form_field(
+                                "Bucket name",
+                                &form.bucket,
+                                form.saving,
+                            ))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_4()
+                            .child(div().flex_1().min_w_0().child(form_field(
+                                "Access key ID",
+                                &form.access,
+                                form.saving,
+                            )))
+                            .child(div().flex_1().min_w_0().child(form_field(
+                                "Secret access key",
+                                &form.secret,
+                                form.saving,
+                            ))),
+                    )
+                    .child(form_field("Session token", &form.token, form.saving))
+                    .when(form.editing.is_some(), |d| {
+                        d.child(
+                            div()
+                                .mb_2()
+                                .text_size(px(12.))
+                                .text_color(rgb(MUTED))
+                                .child(
+                                    "Leave the secret and token blank to keep saved credentials.",
+                                ),
+                        )
+                    })
+                    .child(
+                        Checkbox::new("path-style")
+                            .label("Use path-style URLs")
+                            .checked(form.path_style)
+                            .disabled(form.saving)
+                            .on_click(cx.listener(|this, checked, _, cx| {
+                                if let Some(form) = &mut this.form {
+                                    form.path_style = *checked;
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .when_some(form.error.as_ref(), |d, error| {
+                        d.child(div().mt_3().text_color(rgb(ERROR)).child(error.clone()))
+                    })
+                    .child(
+                        div()
+                            .mt_5()
+                            .pt_4()
+                            .border_t_1()
+                            .border_color(rgb(LINE))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .when(form.editing.is_some(), |d| {
+                                d.child(
+                                    Button::new("remove-connection")
+                                        .ghost()
+                                        .text_color(rgb(ERROR))
+                                        .disabled(form.saving)
+                                        .label(if form.confirm_remove {
+                                            "Confirm removal"
+                                        } else {
+                                            "Remove connection"
+                                        })
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.remove_connection(window, cx)
+                                        })),
+                                )
+                            })
+                            .child(div().flex_1())
+                            .child(
+                                Button::new("cancel")
+                                    .outline()
+                                    .label("Cancel")
+                                    .disabled(form.saving)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.form = None;
+                                        this.focus.focus(window);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("save-connection")
+                                    .primary()
+                                    .label(if form.saving {
+                                        "Connecting…"
+                                    } else if form.editing.is_some() {
+                                        "Save connection"
+                                    } else {
+                                        "Connect"
+                                    })
+                                    .disabled(form.saving)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.save_form(window, cx)
+                                    })),
+                            ),
+                    ),
+            )
+    }
+}
+
+fn form_field(label: &'static str, field: &Entity<InputState>, disabled: bool) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .mb_3()
+        .gap_1()
+        .child(div().font_weight(FontWeight::MEDIUM).child(label))
+        .child(Input::new(field).disabled(disabled))
+}
+
+fn icon(name: &str, size: f32) -> Icon {
+    kit_icon(name).size(px(size)).flex_shrink_0()
+}
+
+fn kit_icon(name: &str) -> Icon {
+    Icon::default().path(SharedString::from(format!("icons/{name}.svg")))
+}
+
+fn icon_button(id: impl Into<ElementId>, name: &str, label: &'static str) -> Button {
+    Button::new(id)
+        .ghost()
+        .small()
+        .icon(kit_icon(name))
+        .tooltip(label)
+}
+
+fn view_button(id: impl Into<ElementId>, name: &str, label: &'static str, chosen: bool) -> Button {
+    icon_button(id, name, label).when(chosen, |button| {
+        button.bg(rgb(SELECTED)).text_color(rgb(BLUE))
+    })
+}
+
+fn nav_row(
+    id: impl Into<ElementId>,
+    glyph: &str,
+    title: impl Into<SharedString>,
+    current: bool,
+    blocked: bool,
+) -> Button {
+    Button::new(id)
+        .ghost()
+        .disabled(blocked)
+        .w_full()
+        .min_w_0()
+        .flex_1()
+        .justify_start()
+        .h(px(35.))
+        .rounded(px(6.))
+        .when(current, |button| {
+            button.bg(rgb(SELECTED)).text_color(rgb(BLUE))
+        })
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(icon(glyph, 15.))
+                .child(div().truncate().child(title.into())),
+        )
+}
+
+fn side_label(text: &'static str) -> Div {
+    div()
+        .text_size(px(11.))
+        .text_color(rgb(MUTED))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(text)
+}
+
+fn crumb(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Button {
+    Button::new(id).ghost().small().max_w(px(176.)).label(title)
+}
+
+fn chevron() -> Div {
+    div()
+        .text_color(rgb(MUTED))
+        .child(icon("chevron-right", 12.))
+}
+
+fn table_value(label: impl Into<SharedString>, width: f32) -> Div {
+    div()
+        .w(px(width))
+        .flex_shrink_0()
+        .truncate()
+        .text_size(px(12.))
+        .text_color(rgb(MUTED))
+        .child(label.into())
+}
+
+fn detail(label: &'static str, value: String) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .mb_3()
+        .child(div().text_size(px(11.)).text_color(rgb(MUTED)).child(label))
+        .child(div().text_size(px(12.)).overflow_hidden().child(value))
+}
+
+fn empty_state(glyph: &'static str, title: &'static str, hint: &'static str) -> Div {
+    div()
+        .py_12()
+        .px_5()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap_2()
+        .text_center()
+        .child(
+            div()
+                .size(px(48.))
+                .rounded(px(10.))
+                .bg(rgb(SELECTED))
+                .text_color(rgb(BLUE))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(glyph, 22.)),
+        )
+        .child(
+            div()
+                .mt_1()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(15.))
+                .child(title),
+        )
+        .child(div().text_color(rgb(MUTED)).max_w(px(300.)).child(hint))
+}
+
+fn loading_rows() -> Div {
+    div().children((0..6).map(|i| {
+        div()
+            .h(px(43.))
+            .px_6()
+            .flex()
+            .items_center()
+            .gap_3()
+            .border_b_1()
+            .border_color(rgb(0xeff3f8))
+            .child(div().size(px(27.)).rounded(px(6.)).bg(rgb(SIDE)))
+            .child(
+                div()
+                    .w(px(92. + (i % 3) as f32 * 24.))
+                    .h(px(9.))
+                    .rounded_full()
+                    .bg(rgb(SIDE)),
+            )
+    }))
+}
+
+fn entry_marker(entry: &Entry, size: f32) -> Div {
+    let (glyph, fg, bg) = match entry_kind(entry) {
+        "Bucket" => ("database", BLUE, SELECTED),
+        "Folder" => ("folder", BLUE, SELECTED),
+        "Image" => ("image", 0x127268, 0xe2f3ed),
+        "JSON" => ("braces", 0x6046a9, 0xeee9fa),
+        "Archive" => ("archive", 0x8c5a17, 0xfff1de),
+        "PDF" => ("file-text", 0xa33b51, 0xfce9ef),
+        "Document" => ("file-text", 0x4a617f, 0xeaf0f7),
+        _ => ("file", 0x4a617f, 0xeaf0f7),
+    };
+    div()
+        .size(px(size))
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded(px(if size > 35. { 9. } else { 6. }))
+        .bg(rgb(bg))
+        .text_color(rgb(fg))
+        .child(icon(glyph, size * 0.55))
+}
+
+pub(super) fn entry_kind(entry: &Entry) -> &'static str {
+    match entry.kind {
+        Kind::Bucket => "Bucket",
+        Kind::Prefix => "Folder",
+        Kind::Object => match entry
+            .key
+            .rsplit_once('.')
+            .map(|(_, ext)| ext.to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("png" | "jpg" | "jpeg" | "svg" | "gif" | "webp" | "avif") => "Image",
+            Some("zip" | "tar" | "gz" | "7z" | "rar" | "xz") => "Archive",
+            Some("pdf") => "PDF",
+            Some("json") => "JSON",
+            Some("md" | "txt" | "doc" | "docx" | "csv" | "xls" | "xlsx") => "Document",
+            _ => "File",
+        },
+    }
+}
+
+fn bytes(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KiB", "MiB", "GiB", "TiB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64 / 1024.;
+    for unit in UNITS {
+        if value < 1024. || unit == "TiB" {
+            return format!("{value:.1} {unit}");
+        }
+        value /= 1024.;
+    }
+    unreachable!()
+}

@@ -1,0 +1,36 @@
+# S3UI
+
+A native desktop client for browsing and transferring files in Amazon S3 and S3-compatible storage. The explorer takes cues from [Storage UI](https://storageui.dev/) and uses Rust, GPUI, and [GPUI Component](https://gpui-kit.com/component/).
+
+## Run on macOS
+
+```sh
+cargo run --locked
+```
+
+Build and launch a local macOS app bundle:
+
+```sh
+scripts/bundle-macos.sh
+open target/release/S3UI.app
+```
+
+The bundle is signed locally for development. It is unsigned by a Developer ID and has not been notarized.
+
+## Connect
+
+Open **Add connection** and enter a name, region, access key, and secret. Leave the endpoint blank for standard AWS S3, or enter your provider's full HTTPS endpoint. Specify a bucket when the key is scoped to one bucket. For temporary AWS credentials, enter the session token too. Enable **Use path-style URLs** if your custom endpoint requires them.
+
+The sample bucket is available without credentials. Live connections support browsing by prefix, sorting, filtering loaded entries, list and icon views, and copying S3 paths. Upload files with the picker or drop them into the explorer. Select an object and click **Download** to save it locally. Uploads use a single PUT up to 5 GB per file and request conditional creation to protect existing keys.
+
+Connection settings are stored under `~/Library/Application Support/S3UI` on macOS. Secret keys and session tokens are stored in the macOS Keychain. On other platforms, connections are held for the current session.
+
+## Checks
+
+```sh
+cargo test --locked
+```
+
+The storage test uses an in-memory HTTP transport to verify bucket listing, pagination, escaped object keys, uploads, downloads, and conflict handling.
+
+Icons use the [Lucide set cataloged by All SVG Icons](https://allsvgicons.com/pack/lucide/). See [icon license and credits](assets/icons/LICENSE).

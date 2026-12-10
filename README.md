@@ -2,16 +2,20 @@
 
 A native desktop client for browsing and transferring files in Amazon S3 and S3-compatible storage. The explorer takes cues from [Storage UI](https://storageui.dev/) and uses Rust, GPUI, and [GPUI Component](https://gpui-kit.com/component/).
 
-## Run on macOS
+## Development on macOS
 
 ```sh
-cargo run --locked
+make run       # Build and launch the debug app
+make dev       # Rebuild and relaunch when source or assets change
+make help      # List all tasks
 ```
+
+`make dev` requires Python 3. It keeps the currently running app open if a build fails. A successful build restarts the app, so unsaved UI state resets. Press Ctrl-C to stop the watcher and app.
 
 Build and launch a local macOS app bundle:
 
 ```sh
-scripts/bundle-macos.sh
+make bundle
 open target/release/S3UI.app
 ```
 
@@ -28,7 +32,8 @@ Connection settings are stored under `~/Library/Application Support/S3UI` on mac
 ## Checks
 
 ```sh
-cargo test --locked
+make verify    # Formatting, Clippy, and tests
+make test      # Tests only
 ```
 
 The storage test uses an in-memory HTTP transport to verify bucket listing, pagination, escaped object keys, uploads, downloads, and conflict handling.

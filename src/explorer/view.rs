@@ -1,6 +1,6 @@
 use gpui_component::{
     Disableable, Icon, Sizable,
-    button::{Button, ButtonVariants},
+    button::{Button, ButtonCustomVariant, ButtonVariants},
     checkbox::Checkbox,
     input::Input,
 };
@@ -18,6 +18,10 @@ const WASH: u32 = 0xf8fafd;
 const BLUE: u32 = 0x285cce;
 const SELECTED: u32 = 0xe8f0ff;
 const ERROR: u32 = 0xa33445;
+const SIDEBAR_HOVER: u32 = 0xe9eff7;
+const SIDEBAR_PRESSED: u32 = 0xdce7f5;
+const DISABLED_TEXT: u32 = 0x65758b;
+const SIDEBAR_RADIUS: f32 = 7.;
 
 impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -87,8 +91,24 @@ impl Render for Explorer {
 
 impl Explorer {
     fn sidebar(&self, compact: bool, blocked: bool, cx: &Context<Self>) -> Div {
+        let width = if compact { 192. } else { 228. };
+        let upload_hint = if self.form.is_some() {
+            Some("Finish editing the connection to upload files")
+        } else if self.transferring() {
+            Some("Wait for the current transfer to finish")
+        } else if self.active.is_none() {
+            Some("Connect to your own bucket to upload files")
+        } else if self.upload_target().is_none() && self.loading {
+            Some("Connecting to storage")
+        } else if self.upload_target().is_none() && self.error.is_some() {
+            Some("Resolve the connection error to upload files")
+        } else if self.location.bucket.is_none() {
+            Some("Open a bucket to upload files")
+        } else {
+            None
+        };
         div()
-            .w(px(if compact { 192. } else { 228. }))
+            .w(px(width))
             .h_full()
             .flex_shrink_0()
             .flex()
@@ -134,19 +154,26 @@ impl Explorer {
             )
             .child(
                 div().px_3().pb_5().child(
-                    Button::new("upload")
-                        .primary()
+                    sidebar_button("upload", rgb(BLUE).into(), CANVAS, 0x204fb7, 0x19439e, cx)
                         .w_full()
                         .h(px(36.))
-                        .rounded(px(7.))
-                        .icon(kit_icon("arrow-up-from-line"))
-                        .label("Upload files")
-                        .disabled(
-                            blocked
-                                || self.form.is_some()
-                                || self.upload_target().is_none()
-                                || self.transferring(),
-                        )
+                        .when_some(upload_hint, |button, hint| {
+                            button
+                                .disabled(true)
+                                .bg(rgb(SIDEBAR_HOVER))
+                                .border_color(rgb(LINE))
+                                .tooltip(hint)
+                        })
+                        .child(sidebar_label(
+                            "arrow-up-from-line",
+                            "Upload files",
+                            if upload_hint.is_some() {
+                                DISABLED_TEXT
+                            } else {
+                                CANVAS
+                            },
+                            FontWeight::SEMIBOLD,
+                        ))
                         .on_click(cx.listener(|this, _, _, cx| this.upload_prompt(cx))),
                 ),
             )
@@ -176,18 +203,30 @@ impl Explorer {
                                 let id = connection.id.clone();
                                 let edit_id = id.clone();
                                 let active = self.active.as_ref() == Some(&id);
+                                let name = connection.name.clone();
+                                let foreground = if active { BLUE } else { TEXT };
                                 div()
                                     .flex()
                                     .items_center()
                                     .gap_1()
+                                    .pr_1()
+                                    .mb_1()
+                                    .rounded(px(SIDEBAR_RADIUS))
+                                    .when(active, |row| row.bg(rgb(SELECTED)))
                                     .child(
                                         nav_row(
                                             SharedString::from(format!("connection-{id}")),
-                                            "database",
-                                            connection.name.clone(),
-                                            active,
+                                            sidebar_label(
+                                                "database",
+                                                name.clone(),
+                                                if blocked { DISABLED_TEXT } else { foreground },
+                                                FontWeight::MEDIUM,
+                                            )
+                                            .max_w(px(width - 82.)),
                                             blocked,
+                                            cx,
                                         )
+                                        .tooltip(name)
                                         .on_click(
                                             cx.listener(move |this, _, window, cx| {
                                                 this.activate(Some(id.clone()), window, cx)
@@ -195,13 +234,24 @@ impl Explorer {
                                         ),
                                     )
                                     .child(
-                                        icon_button(
+                                        sidebar_button(
                                             SharedString::from(format!(
                                                 "edit-connection-{edit_id}"
                                             )),
-                                            "pencil",
-                                            "Edit connection",
+                                            gpui::transparent_black(),
+                                            MUTED,
+                                            SIDEBAR_PRESSED,
+                                            0xcddcf0,
+                                            cx,
                                         )
+                                        .size(px(28.))
+                                        .flex_shrink_0()
+                                        .child(icon("pencil", 14.).text_color(rgb(if blocked {
+                                            DISABLED_TEXT
+                                        } else {
+                                            MUTED
+                                        })))
+                                        .tooltip("Edit connection")
                                         .disabled(blocked)
                                         .on_click(
                                             cx.listener(move |this, _, window, cx| {
@@ -211,10 +261,20 @@ impl Explorer {
                                     )
                             }))
                             .child(
-                                nav_row("add-connection", "plus", "Add connection", false, blocked)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.edit(None, window, cx)
-                                    })),
+                                nav_row(
+                                    "add-connection",
+                                    sidebar_label(
+                                        "plus",
+                                        "Add connection",
+                                        if blocked { DISABLED_TEXT } else { BLUE },
+                                        FontWeight::MEDIUM,
+                                    ),
+                                    blocked,
+                                    cx,
+                                )
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.edit(None, window, cx)),
+                                ),
                             ),
                     ),
             )
@@ -228,11 +288,24 @@ impl Explorer {
                     .child(
                         nav_row(
                             "demo",
-                            "flask-conical",
-                            "Sample bucket",
-                            self.active.is_none() && self.form.is_none(),
+                            sidebar_label(
+                                "flask-conical",
+                                "Sample bucket",
+                                if blocked {
+                                    DISABLED_TEXT
+                                } else if self.active.is_none() && self.form.is_none() {
+                                    BLUE
+                                } else {
+                                    MUTED
+                                },
+                                FontWeight::MEDIUM,
+                            ),
                             blocked,
+                            cx,
                         )
+                        .when(self.active.is_none() && self.form.is_none(), |button| {
+                            button.bg(rgb(SELECTED))
+                        })
                         .on_click(
                             cx.listener(|this, _, window, cx| this.activate(None, window, cx)),
                         ),
@@ -945,35 +1018,58 @@ fn view_button(id: impl Into<ElementId>, name: &str, label: &'static str, chosen
     })
 }
 
-fn nav_row(
+fn sidebar_button(
     id: impl Into<ElementId>,
+    background: Hsla,
+    foreground: u32,
+    hover: u32,
+    pressed: u32,
+    cx: &App,
+) -> Button {
+    let style = ButtonCustomVariant::new(cx)
+        .color(background)
+        .foreground(rgb(foreground).into())
+        .hover(rgb(hover).into())
+        .active(rgb(pressed).into());
+    Button::new(id).custom(style).rounded(px(SIDEBAR_RADIUS))
+}
+
+fn sidebar_label(
     glyph: &str,
     title: impl Into<SharedString>,
-    current: bool,
-    blocked: bool,
-) -> Button {
-    Button::new(id)
-        .ghost()
-        .disabled(blocked)
-        .w_full()
+    color: u32,
+    weight: FontWeight,
+) -> Div {
+    div()
         .min_w_0()
-        .flex_1()
-        .justify_start()
-        .h(px(35.))
-        .rounded(px(6.))
-        .when(current, |button| {
-            button.bg(rgb(SELECTED)).text_color(rgb(BLUE))
-        })
-        .child(
-            div()
-                .w_full()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(icon(glyph, 15.))
-                .child(div().truncate().child(title.into())),
-        )
+        .flex()
+        .items_center()
+        .gap_2()
+        .text_size(px(13.))
+        .text_color(rgb(color))
+        .font_weight(weight)
+        .child(icon(glyph, 15.))
+        .child(div().min_w_0().truncate().child(title.into()))
+}
+
+fn nav_row(id: impl Into<ElementId>, label: Div, blocked: bool, cx: &App) -> Button {
+    sidebar_button(
+        id,
+        gpui::transparent_black(),
+        TEXT,
+        SIDEBAR_HOVER,
+        SIDEBAR_PRESSED,
+        cx,
+    )
+    .disabled(blocked)
+    .w_full()
+    .min_w_0()
+    .flex_1()
+    .justify_start()
+    .pl_2p5()
+    .pr_2()
+    .h(px(34.))
+    .child(label)
 }
 
 fn side_label(text: &'static str) -> Div {

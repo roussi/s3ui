@@ -3,9 +3,10 @@ set -eu
 
 cd "$(dirname "$0")/.."
 profile=${1:-release}
+cargo=${CARGO:-cargo}
 case "$profile" in
-  release) cargo build --locked --release ;;
-  debug) cargo build --locked ;;
+  release) "$cargo" build --locked --release ;;
+  debug) "$cargo" build --locked ;;
   *) printf 'Usage: %s [release|debug]\n' "$0" >&2; exit 2 ;;
 esac
 target_dir=${CARGO_TARGET_DIR:-target}

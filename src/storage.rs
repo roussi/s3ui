@@ -249,6 +249,29 @@ impl S3 {
     }
 
     pub fn download(&self, bucket: &str, key: &str, destination: &Path) -> Result<()> {
+        self.download_temp(bucket, key, destination)?
+            .persist(destination)
+            .context("Could not save the downloaded file.")?;
+        Ok(())
+    }
+
+    pub fn download_new(&self, bucket: &str, key: &str, destination: &Path) -> Result<()> {
+        ensure!(
+            !destination.exists(),
+            "A local file with this name already exists."
+        );
+        self.download_temp(bucket, key, destination)?
+            .persist_noclobber(destination)
+            .context("Could not save the downloaded file without overwriting an existing file.")?;
+        Ok(())
+    }
+
+    fn download_temp(
+        &self,
+        bucket: &str,
+        key: &str,
+        destination: &Path,
+    ) -> Result<tempfile::NamedTempFile> {
         let response = self.request("GET", Some(bucket), key, &[], EMPTY_HASH, None)?;
         let parent = destination
             .parent()
@@ -256,8 +279,11 @@ impl S3 {
         let mut temp = tempfile::NamedTempFile::new_in(parent)?;
         io::copy(&mut response.into_body().into_reader(), &mut temp)?;
         temp.as_file().sync_all()?;
-        temp.persist(destination)
-            .context("Could not save the downloaded file.")?;
+        Ok(temp)
+    }
+
+    pub fn delete_object(&self, bucket: &str, key: &str) -> Result<()> {
+        self.request("DELETE", Some(bucket), key, &[], EMPTY_HASH, None)?;
         Ok(())
     }
 
@@ -787,6 +813,17 @@ mod tests {
             );
         });
         mock("already-there", 412, "", |_| {});
+        mock("delete%20%2B%20me.txt", 204, "", |req| {
+            assert_eq!(req.method(), "DELETE");
+            assert_eq!(req.uri().path(), "/my-bucket/docs/delete%20%2B%20me.txt");
+            assert!(req.headers().contains_key("authorization"));
+        });
+        mock(
+            "delete-forbidden",
+            403,
+            "<Error><Code>AccessDenied</Code></Error>",
+            |_| {},
+        );
         mock(
             "127.0.0.1/",
             200,
@@ -825,6 +862,24 @@ mod tests {
         let path = target.path().join("download");
         client.download("my-bucket", &page.entries[1].key, &path)?;
         assert_eq!(fs::read(&path)?, b"hello");
+        let batch_path = target.path().join("batch-download");
+        client.download_new("my-bucket", &page.entries[1].key, &batch_path)?;
+        assert_eq!(fs::read(&batch_path)?, b"hello");
+        fs::write(&batch_path, b"preserve me")?;
+        assert!(
+            client
+                .download_new("my-bucket", &page.entries[1].key, &batch_path)
+                .is_err()
+        );
+        assert_eq!(fs::read(&batch_path)?, b"preserve me");
+        client.delete_object("my-bucket", "docs/delete + me.txt")?;
+        assert!(
+            client
+                .delete_object("my-bucket", "delete-forbidden")
+                .unwrap_err()
+                .to_string()
+                .contains("AccessDenied")
+        );
         client.upload("my-bucket", "docs/new file.txt", &path)?;
         assert!(
             client

@@ -1,5 +1,5 @@
 use gpui_component::{
-    Disableable, Icon, Sizable,
+    Disableable, Icon, Root, Sizable,
     button::{Button, ButtonCustomVariant, ButtonVariants},
     checkbox::Checkbox,
     input::Input,
@@ -9,19 +9,21 @@ use gpui::prelude::FluentBuilder;
 
 use super::*;
 
-const TEXT: u32 = 0x18263b;
-const MUTED: u32 = 0x596a81;
-const LINE: u32 = 0xe0e7f0;
+pub(super) const TEXT: u32 = 0x18263b;
+pub(super) const MUTED: u32 = 0x596a81;
+pub(super) const LINE: u32 = 0xe0e7f0;
 const SIDE: u32 = 0xf3f6fa;
-const CANVAS: u32 = 0xffffff;
-const WASH: u32 = 0xf8fafd;
+pub(super) const CANVAS: u32 = 0xffffff;
+pub(super) const WASH: u32 = 0xf8fafd;
 const BLUE: u32 = 0x285cce;
 const SELECTED: u32 = 0xe8f0ff;
-const ERROR: u32 = 0xa33445;
-const SIDEBAR_HOVER: u32 = 0xe9eff7;
-const SIDEBAR_PRESSED: u32 = 0xdce7f5;
+pub(super) const ERROR: u32 = 0xa33445;
+pub(super) const SIDEBAR_HOVER: u32 = 0xe9eff7;
+pub(super) const SIDEBAR_PRESSED: u32 = 0xdce7f5;
 const DISABLED_TEXT: u32 = 0x65758b;
-const SIDEBAR_RADIUS: f32 = 7.;
+const BLUE_HOVER: u32 = 0x204fb7;
+const BLUE_PRESSED: u32 = 0x19439e;
+const CONTROL_RADIUS: f32 = 7.;
 
 impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -74,11 +76,17 @@ impl Render for Explorer {
                     this.select(entry, true, window, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &SelectAll, window, cx| {
+                if this.focus.is_focused(window) && this.form.is_none() {
+                    this.select_visible_files(false, cx);
+                }
+            }))
             .on_action(cx.listener(move |this, _: &Deselect, window, cx| {
-                if blocked {
+                if blocked || gpui_component::WindowExt::has_active_dialog(window, cx) {
                     return;
                 }
                 if this.form.take().is_none() {
+                    this.checked_files.clear();
                     this.selected = None;
                 }
                 this.focus.focus(window);
@@ -86,6 +94,7 @@ impl Render for Explorer {
             }))
             .child(self.sidebar(compact, blocked, cx))
             .child(content)
+            .children(Root::render_dialog_layer(window, cx))
     }
 }
 
@@ -154,27 +163,34 @@ impl Explorer {
             )
             .child(
                 div().px_3().pb_5().child(
-                    sidebar_button("upload", rgb(BLUE).into(), CANVAS, 0x204fb7, 0x19439e, cx)
-                        .w_full()
-                        .h(px(36.))
-                        .when_some(upload_hint, |button, hint| {
-                            button
-                                .disabled(true)
-                                .bg(rgb(SIDEBAR_HOVER))
-                                .border_color(rgb(LINE))
-                                .tooltip(hint)
-                        })
-                        .child(sidebar_label(
-                            "arrow-up-from-line",
-                            "Upload files",
-                            if upload_hint.is_some() {
-                                DISABLED_TEXT
-                            } else {
-                                CANVAS
-                            },
-                            FontWeight::SEMIBOLD,
-                        ))
-                        .on_click(cx.listener(|this, _, _, cx| this.upload_prompt(cx))),
+                    explorer_button(
+                        "upload",
+                        rgb(BLUE).into(),
+                        CANVAS,
+                        BLUE_HOVER,
+                        BLUE_PRESSED,
+                        cx,
+                    )
+                    .w_full()
+                    .h(px(36.))
+                    .when_some(upload_hint, |button, hint| {
+                        button
+                            .disabled(true)
+                            .bg(rgb(SIDEBAR_HOVER))
+                            .border_color(rgb(LINE))
+                            .tooltip(hint)
+                    })
+                    .child(button_label(
+                        "arrow-up-from-line",
+                        "Upload files",
+                        if upload_hint.is_some() {
+                            DISABLED_TEXT
+                        } else {
+                            CANVAS
+                        },
+                        FontWeight::SEMIBOLD,
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| this.upload_prompt(cx))),
                 ),
             )
             .child(
@@ -211,12 +227,12 @@ impl Explorer {
                                     .gap_1()
                                     .pr_1()
                                     .mb_1()
-                                    .rounded(px(SIDEBAR_RADIUS))
+                                    .rounded(px(CONTROL_RADIUS))
                                     .when(active, |row| row.bg(rgb(SELECTED)))
                                     .child(
                                         nav_row(
                                             SharedString::from(format!("connection-{id}")),
-                                            sidebar_label(
+                                            button_label(
                                                 "database",
                                                 name.clone(),
                                                 if blocked { DISABLED_TEXT } else { foreground },
@@ -234,7 +250,7 @@ impl Explorer {
                                         ),
                                     )
                                     .child(
-                                        sidebar_button(
+                                        explorer_button(
                                             SharedString::from(format!(
                                                 "edit-connection-{edit_id}"
                                             )),
@@ -263,7 +279,7 @@ impl Explorer {
                             .child(
                                 nav_row(
                                     "add-connection",
-                                    sidebar_label(
+                                    button_label(
                                         "plus",
                                         "Add connection",
                                         if blocked { DISABLED_TEXT } else { BLUE },
@@ -288,7 +304,7 @@ impl Explorer {
                     .child(
                         nav_row(
                             "demo",
-                            sidebar_label(
+                            button_label(
                                 "flask-conical",
                                 "Sample bucket",
                                 if blocked {
@@ -348,6 +364,11 @@ impl Explorer {
             format!("{} of {} items", entries.len(), self.entries.len())
         };
         let supports_drop = self.upload_target().is_some() && !self.transferring();
+        let checked = self.checked_files.len();
+        let visible_file_count = entries
+            .iter()
+            .filter(|entry| entry.kind == Kind::Object)
+            .count();
         div().id("workspace").flex_1().min_w_0().h_full().flex().flex_col()
             .when(supports_drop, |d| {
                 d.drag_over::<ExternalPaths>(|s, _, _, _| s.bg(rgb(0xf1f6ff)))
@@ -366,13 +387,12 @@ impl Explorer {
                                 div().px_6().py_5().flex().items_center().justify_between().gap_3()
                                     .child(div().min_w_0().flex().flex_col().gap_1()
                                         .child(div().truncate().text_size(px(27.)).font_weight(FontWeight::SEMIBOLD).child(title))
-                                        .child(div().text_size(px(12.)).truncate().text_color(rgb(MUTED)).child(details)))
-                                    .child(Button::new("download").outline().icon(kit_icon("arrow-down-to-line"))
-                                        .label("Download").small()
-                                        .disabled(demo || self.transferring() || !selected.is_some_and(|e| e.kind == Kind::Object))
-                                        .on_click(cx.listener(|this, _, window, cx| this.download(window, cx)))),
+                                        .child(self.selection_summary(details, checked, cx)))
+                                    .child(div().flex().flex_shrink_0().items_center().gap_2()
+                                        .when(checked > 0, |d| d.child(self.delete_button(cx)))
+                                        .child(self.download_button(selected, checked, cx))),
                             )
-                            .when(!self.grid, |d| d.child(self.table_header(compact, cx)))
+                            .when(!self.grid || loc.bucket.is_some(), |d| d.child(self.table_header(compact, visible_file_count, cx)))
                             .child(
                                 div().id("items").flex_1().min_h_0().overflow_y_scroll()
                                     .track_scroll(&self.scroll)
@@ -554,7 +574,7 @@ impl Explorer {
             )
     }
 
-    fn table_header(&self, compact: bool, cx: &Context<Self>) -> Div {
+    fn table_header(&self, compact: bool, visible_files: usize, cx: &Context<Self>) -> Div {
         let columns = [
             (Sort::Name, "Name", 0.),
             (Sort::Kind, "Kind", 103.),
@@ -569,38 +589,71 @@ impl Explorer {
             .bg(rgb(WASH))
             .border_y_1()
             .border_color(rgb(LINE))
-            .children(
-                columns
-                    .into_iter()
-                    .filter(|(sort, _, _)| !compact || *sort != Sort::Kind)
-                    .map(|(sort, name, width)| {
-                        let current = self.sort == sort;
-                        div()
-                            .id(name)
-                            .flex()
-                            .items_center()
-                            .h_full()
-                            .gap_1()
-                            .cursor_pointer()
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(if current { TEXT } else { MUTED }))
-                            .when(width == 0., |d| d.flex_1().min_w_0())
-                            .when(width != 0., |d| d.w(px(width)).flex_shrink_0())
-                            .child(name)
-                            .when(current, |d| {
-                                d.child(icon(
-                                    if self.ascending {
-                                        "arrow-up"
-                                    } else {
-                                        "arrow-down"
-                                    },
-                                    11.,
-                                ))
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| this.sort_by(sort, cx)))
-                    }),
-            )
+            .when(self.location.bucket.is_some(), |header| {
+                let checked = self.checked_files.len();
+                let mark = if checked == 0 {
+                    CheckMark::Empty
+                } else if checked == visible_files {
+                    CheckMark::Checked
+                } else {
+                    CheckMark::Mixed
+                };
+                let tip = if mark == CheckMark::Checked {
+                    "Deselect all visible files"
+                } else {
+                    "Select all visible files"
+                };
+                header
+                    .child(
+                        selection_control(
+                            "select-visible-files",
+                            mark,
+                            tip,
+                            visible_files == 0,
+                            cx,
+                        )
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.select_visible_files(true, cx)),
+                        ),
+                    )
+                    .when(self.grid, |header| {
+                        header.child(side_label("Select visible files"))
+                    })
+            })
+            .when(!self.grid, |header| {
+                header.children(
+                    columns
+                        .into_iter()
+                        .filter(|(sort, _, _)| !compact || *sort != Sort::Kind)
+                        .map(|(sort, name, width)| {
+                            let current = self.sort == sort;
+                            div()
+                                .id(name)
+                                .flex()
+                                .items_center()
+                                .h_full()
+                                .gap_1()
+                                .cursor_pointer()
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(if current { TEXT } else { MUTED }))
+                                .when(width == 0., |d| d.flex_1().min_w_0())
+                                .when(width != 0., |d| d.w(px(width)).flex_shrink_0())
+                                .child(name)
+                                .when(current, |d| {
+                                    d.child(icon(
+                                        if self.ascending {
+                                            "arrow-up"
+                                        } else {
+                                            "arrow-down"
+                                        },
+                                        11.,
+                                    ))
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| this.sort_by(sort, cx)))
+                        }),
+                )
+            })
     }
 
     fn entry(&self, entry: &Entry, grid: bool, compact: bool, cx: &Context<Self>) -> Stateful<Div> {
@@ -611,19 +664,44 @@ impl Explorer {
             .selected
             .as_ref()
             .is_some_and(|(kind, key)| entry.kind == *kind && entry.key == *key);
+        let checked = entry.kind == Kind::Object && self.checked_files.contains(&entry.key);
+        let checkbox = (entry.kind == Kind::Object).then(|| {
+            let key = entry.key.clone();
+            selection_control(
+                SharedString::from(format!("check-{key}")),
+                if checked {
+                    CheckMark::Checked
+                } else {
+                    CheckMark::Empty
+                },
+                if checked {
+                    "Deselect file"
+                } else {
+                    "Select file"
+                },
+                false,
+                cx,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle_file(&key, cx);
+            }))
+        });
+        let highlighted = active || checked;
         let row = div()
             .id(SharedString::from(format!(
                 "entry-{}:{}",
                 entry.kind as u8, entry.key
             )))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(if active { SELECTED } else { WASH })))
-            .when(active, |d| d.bg(rgb(SELECTED)))
+            .hover(|s| s.bg(rgb(if highlighted { SELECTED } else { WASH })))
+            .when(highlighted, |d| d.bg(rgb(SELECTED)))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.select(target.clone(), event.click_count() > 1, window, cx)
             }));
         if grid {
-            row.w(px(136.))
+            row.relative()
+                .w(px(136.))
                 .h(px(108.))
                 .px_2()
                 .gap_2()
@@ -633,7 +711,10 @@ impl Explorer {
                 .justify_center()
                 .rounded(px(9.))
                 .border_1()
-                .border_color(rgb(if active { 0xb9cffb } else { LINE }))
+                .border_color(rgb(if highlighted { 0xb9cffb } else { LINE }))
+                .when_some(checkbox, |d, checkbox| {
+                    d.child(div().absolute().top_1().left_1().child(checkbox))
+                })
                 .child(marker)
                 .child(div().w_full().text_center().truncate().child(name))
         } else {
@@ -643,6 +724,9 @@ impl Explorer {
                 .px_6()
                 .border_b_1()
                 .border_color(rgb(0xeff3f8))
+                .when(self.location.bucket.is_some(), |d| {
+                    d.child(div().w(px(30.)).flex_shrink_0().children(checkbox))
+                })
                 .child(
                     div()
                         .flex_1()
@@ -668,6 +752,112 @@ impl Explorer {
                     if compact { 99. } else { 132. },
                 ))
         }
+    }
+
+    fn selection_summary(&self, details: String, checked: usize, cx: &Context<Self>) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .h(px(24.))
+            .min_w_0()
+            .text_size(px(12.))
+            .text_color(rgb(MUTED))
+            .when(checked == 0, |d| d.child(div().truncate().child(details)))
+            .when(checked > 0, |d| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(BLUE))
+                        .child(format!("{checked} selected")),
+                )
+                .child(
+                    Button::new("clear-checked-files")
+                        .ghost()
+                        .small()
+                        .compact()
+                        .label("Clear")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.checked_files.clear();
+                            cx.notify();
+                        })),
+                )
+            })
+    }
+
+    fn delete_button(&self, cx: &Context<Self>) -> Button {
+        let unavailable =
+            self.active.is_none() || self.transferring() || self.upload_target().is_none();
+        explorer_button(
+            "delete-selection",
+            transparent_black(),
+            ERROR,
+            0xffedf0,
+            0xf9dbe1,
+            cx,
+        )
+        .h(px(34.))
+        .px_3()
+        .disabled(unavailable)
+        .child(button_label(
+            "trash",
+            "Delete",
+            if unavailable { DISABLED_TEXT } else { ERROR },
+            FontWeight::SEMIBOLD,
+        ))
+        .on_click(cx.listener(|this, _, window, cx| this.confirm_delete(window, cx)))
+    }
+
+    fn download_button(
+        &self,
+        selected: Option<&Entry>,
+        checked: usize,
+        cx: &Context<Self>,
+    ) -> Button {
+        let unavailable = if self.active.is_none() {
+            Some("Downloads are unavailable in the sample bucket")
+        } else if self.transferring() {
+            Some("Wait for the current transfer to finish")
+        } else if checked == 0 && !selected.is_some_and(|entry| entry.kind == Kind::Object) {
+            Some("Select a file to download")
+        } else if self.upload_target().is_none() {
+            Some("Connect to the bucket to download files")
+        } else {
+            None
+        };
+        explorer_button(
+            "download",
+            rgb(BLUE).into(),
+            CANVAS,
+            BLUE_HOVER,
+            BLUE_PRESSED,
+            cx,
+        )
+        .h(px(34.))
+        .px_3()
+        .when_some(unavailable, |button, tip| {
+            button
+                .disabled(true)
+                .bg(rgb(WASH))
+                .border_color(rgb(LINE))
+                .tooltip(tip)
+        })
+        .child(button_label(
+            "arrow-down-to-line",
+            if checked > 1 {
+                format!("Download {checked}")
+            } else {
+                "Download".into()
+            },
+            if unavailable.is_some() {
+                DISABLED_TEXT
+            } else {
+                CANVAS
+            },
+            FontWeight::SEMIBOLD,
+        ))
+        .on_click(cx.listener(|this, _, window, cx| this.download_selection(window, cx)))
     }
 
     fn inspector(&self, selected: Option<&Entry>, compact: bool, cx: &Context<Self>) -> Div {
@@ -752,21 +942,7 @@ impl Explorer {
                     )
                     .child(div().my_4().h(px(1.)).bg(rgb(LINE)))
                     .when(!address.is_empty(), |d| {
-                        d.child(detail("S3 path", address.clone())).child(
-                            Button::new("copy-path")
-                                .small()
-                                .outline()
-                                .label("Copy path")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        address.clone(),
-                                    ));
-                                    if !this.transferring() {
-                                        this.report("Path copied", address.clone(), false);
-                                        cx.notify();
-                                    }
-                                })),
-                        )
+                        d.child(self.path_details(address, cx))
                     })
                     .when(entry.kind == Kind::Object, |d| {
                         d.child(detail("Size", bytes(entry.size)))
@@ -782,6 +958,48 @@ impl Explorer {
                         )
                     }),
             )
+    }
+
+    fn path_details(&self, address: String, cx: &Context<Self>) -> Div {
+        let copied = self
+            .copied_path
+            .as_ref()
+            .is_some_and(|(path, _)| path == &address);
+        let clipboard = explorer_button(
+            "copy-path",
+            gpui::transparent_black(),
+            BLUE,
+            SELECTED,
+            SIDEBAR_PRESSED,
+            cx,
+        )
+        .h(px(28.))
+        .min_w(px(95.))
+        .px_2()
+        .child(button_label(
+            if copied { "circle-check" } else { "copy" },
+            if copied { "Copied" } else { "Copy path" },
+            BLUE,
+            FontWeight::MEDIUM,
+        ));
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .mb_4()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(side_label("S3 path"))
+                    .child(clipboard.on_click({
+                        let address = address.clone();
+                        cx.listener(move |this, _, _, cx| this.copy_path(address.clone(), cx))
+                    })),
+            )
+            .child(div().text_size(px(12.)).overflow_hidden().child(address))
     }
 
     fn transfer_bar(&self, transfer: &Transfer, cx: &Context<Self>) -> Div {
@@ -996,7 +1214,60 @@ fn form_field(label: &'static str, field: &Entity<InputState>, disabled: bool) -
         .child(Input::new(field).disabled(disabled))
 }
 
-fn icon(name: &str, size: f32) -> Icon {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CheckMark {
+    Empty,
+    Mixed,
+    Checked,
+}
+
+fn selection_control(
+    id: impl Into<ElementId>,
+    mark: CheckMark,
+    label: &'static str,
+    disabled: bool,
+    cx: &App,
+) -> Button {
+    let marked = mark != CheckMark::Empty;
+    explorer_button(
+        id,
+        transparent_black(),
+        TEXT,
+        SIDEBAR_HOVER,
+        SIDEBAR_PRESSED,
+        cx,
+    )
+    .size(px(26.))
+    .p_0()
+    .disabled(disabled)
+    .tooltip(label)
+    .child(
+        div()
+            .size(px(15.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(rgb(if disabled {
+                LINE
+            } else if marked {
+                BLUE
+            } else {
+                0x8798ad
+            }))
+            .bg(rgb(if marked { BLUE } else { CANVAS }))
+            .text_color(rgb(CANVAS))
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(mark == CheckMark::Checked, |square| {
+                square.child(icon("check", 11.))
+            })
+            .when(mark == CheckMark::Mixed, |square| {
+                square.child(div().w(px(7.)).h(px(2.)).rounded_full().bg(rgb(CANVAS)))
+            }),
+    )
+}
+
+pub(super) fn icon(name: &str, size: f32) -> Icon {
     kit_icon(name).size(px(size)).flex_shrink_0()
 }
 
@@ -1018,7 +1289,7 @@ fn view_button(id: impl Into<ElementId>, name: &str, label: &'static str, chosen
     })
 }
 
-fn sidebar_button(
+pub(super) fn explorer_button(
     id: impl Into<ElementId>,
     background: Hsla,
     foreground: u32,
@@ -1031,10 +1302,10 @@ fn sidebar_button(
         .foreground(rgb(foreground).into())
         .hover(rgb(hover).into())
         .active(rgb(pressed).into());
-    Button::new(id).custom(style).rounded(px(SIDEBAR_RADIUS))
+    Button::new(id).custom(style).rounded(px(CONTROL_RADIUS))
 }
 
-fn sidebar_label(
+pub(super) fn button_label(
     glyph: &str,
     title: impl Into<SharedString>,
     color: u32,
@@ -1053,7 +1324,7 @@ fn sidebar_label(
 }
 
 fn nav_row(id: impl Into<ElementId>, label: Div, blocked: bool, cx: &App) -> Button {
-    sidebar_button(
+    explorer_button(
         id,
         gpui::transparent_black(),
         TEXT,
@@ -1072,7 +1343,7 @@ fn nav_row(id: impl Into<ElementId>, label: Div, blocked: bool, cx: &App) -> But
     .child(label)
 }
 
-fn side_label(text: &'static str) -> Div {
+pub(super) fn side_label(text: &'static str) -> Div {
     div()
         .text_size(px(11.))
         .text_color(rgb(MUTED))

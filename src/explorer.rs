@@ -1,6 +1,12 @@
+mod batch;
 mod view;
 
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Context as _, Result, bail};
 use futures_channel::oneshot;
@@ -11,7 +17,9 @@ use crate::storage::{self, Connection, Credentials, Entry, Kind, Page, S3};
 
 actions!(
     explorer,
-    [Search, Reload, Up, Open, Previous, Next, Deselect, Upload]
+    [
+        Search, Reload, Up, Open, Previous, Next, SelectAll, Deselect, Upload
+    ]
 );
 
 pub fn init(cx: &mut App) {
@@ -23,6 +31,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("enter", Open, Some("Explorer")),
         KeyBinding::new("up", Previous, Some("Explorer")),
         KeyBinding::new("down", Next, Some("Explorer")),
+        KeyBinding::new("secondary-a", SelectAll, Some("Explorer")),
         KeyBinding::new("escape", Deselect, Some("Explorer")),
     ]);
 }
@@ -141,12 +150,14 @@ pub struct Explorer {
     error: Option<String>,
     form: Option<Form>,
     selected: Option<(Kind, String)>,
+    checked_files: HashSet<String>,
     inspector: bool,
     grid: bool,
     sort: Sort,
     ascending: bool,
     scroll: ScrollHandle,
     transfer: Option<Transfer>,
+    copied_path: Option<(String, Task<()>)>,
 }
 
 impl Explorer {
@@ -156,6 +167,7 @@ impl Explorer {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter items"));
         let subscription = cx.subscribe(&search, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {
+                this.checked_files.clear();
                 this.scroll.set_offset(Point::default());
                 cx.notify();
             }
@@ -180,12 +192,14 @@ impl Explorer {
             error: None,
             form: None,
             selected: None,
+            checked_files: HashSet::new(),
             inspector: true,
             grid: false,
             sort: Sort::Name,
             ascending: true,
             scroll: ScrollHandle::new(),
             transfer: None,
+            copied_path: None,
         };
         if let Some(first) = this.connections.first() {
             this.activate(Some(first.id.clone()), window, cx);
@@ -220,6 +234,7 @@ impl Explorer {
 
     fn reset_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = None;
+        self.checked_files.clear();
         self.search
             .update(cx, |search, cx| search.set_value("", window, cx));
         self.focus.focus(window);
@@ -252,6 +267,7 @@ impl Explorer {
         self.error = None;
         let cursor = append.then(|| self.next.clone()).flatten();
         if !append {
+            self.checked_files.clear();
             self.entries.clear();
             self.next = None;
         }
@@ -703,6 +719,20 @@ impl Explorer {
         .detach();
     }
 
+    fn copy_path(&mut self, path: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+        let timer = cx.background_executor().timer(Duration::from_secs(2));
+        let reset = cx.spawn(async move |entity, cx| {
+            timer.await;
+            let _ = entity.update(cx, |this, cx| {
+                this.copied_path = None;
+                cx.notify();
+            });
+        });
+        self.copied_path = Some((path, reset));
+        cx.notify();
+    }
+
     fn download(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = self
             .selected_entry()
@@ -711,6 +741,10 @@ impl Explorer {
         else {
             return;
         };
+        self.download_one(entry, cx);
+    }
+
+    fn download_one(&mut self, entry: Entry, cx: &mut Context<Self>) {
         let Some((client, bucket, _)) = self.upload_target().filter(|_| !self.transferring())
         else {
             return;
@@ -719,12 +753,7 @@ impl Explorer {
             .map(PathBuf::from)
             .map(|p| p.join("Downloads"))
             .unwrap_or_default();
-        let name = entry.name().replace(['/', '\\', ':', '\0'], "_");
-        let name = if name == "." || name == ".." {
-            "object".into()
-        } else {
-            name
-        };
+        let name = local_filename(entry.name());
         let picker = cx.prompt_for_new_path(&directory, Some(&name));
         cx.spawn(async move |entity, cx| {
             let result = picker.await;
@@ -785,6 +814,18 @@ impl Explorer {
             error,
             running: false,
         });
+    }
+}
+
+fn local_filename(name: &str) -> String {
+    let name = name.replace(
+        |c: char| matches!(c, '/' | '\\' | ':') || c.is_control(),
+        "_",
+    );
+    if matches!(name.as_str(), "" | "." | "..") {
+        "object".into()
+    } else {
+        name
     }
 }
 

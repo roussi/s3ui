@@ -1,4 +1,5 @@
 mod batch;
+mod preview;
 mod transfers;
 mod view;
 
@@ -25,6 +26,7 @@ actions!(
 );
 
 pub fn init(cx: &mut App) {
+    preview::init(cx);
     cx.bind_keys([
         KeyBinding::new("secondary-f", Search, Some("Explorer")),
         KeyBinding::new("secondary-r", Reload, Some("Explorer")),
@@ -552,11 +554,7 @@ impl Explorer {
                     cx,
                 ),
                 Kind::Object => {
-                    if self.active.is_some() {
-                        self.download(window, cx);
-                    } else {
-                        self.inspector = true;
-                    }
+                    self.open_preview(entry, window, cx);
                 }
             }
         }
@@ -696,6 +694,15 @@ impl Explorer {
         let Some(target) = self.upload_target().filter(|_| !self.deleting()) else {
             return;
         };
+        self.download_from(entry, target, cx);
+    }
+
+    fn download_from(
+        &mut self,
+        entry: Entry,
+        target: (Arc<S3>, String, String),
+        cx: &mut Context<Self>,
+    ) {
         let directory = std::env::var_os("HOME")
             .map(PathBuf::from)
             .map(|p| p.join("Downloads"))

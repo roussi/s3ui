@@ -254,6 +254,32 @@ impl S3 {
         })
     }
 
+    pub fn read_preview(
+        &self,
+        bucket: &str,
+        key: &str,
+        limit: usize,
+        ranged: bool,
+    ) -> Result<Vec<u8>> {
+        let range = format!("bytes=0-{limit}");
+        let headers = [("range", range.as_str())];
+        let response = self.request(
+            "GET",
+            Some(bucket),
+            key,
+            &[],
+            if ranged { &headers } else { &[] },
+            None,
+        )?;
+        let mut bytes = Vec::new();
+        response
+            .into_body()
+            .into_reader()
+            .take(limit as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+
     pub fn download(
         &self,
         bucket: &str,

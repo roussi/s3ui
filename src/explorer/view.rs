@@ -1,5 +1,5 @@
 use gpui_component::{
-    Disableable, Icon, Root, Sizable,
+    Disableable, Icon, Root, Sizable, WindowExt,
     button::{Button, ButtonCustomVariant, ButtonVariants},
     checkbox::Checkbox,
     input::Input,
@@ -44,21 +44,25 @@ impl Render for Explorer {
             .key_context("Explorer")
             .tab_group()
             .on_action(cx.listener(|this, _: &Search, window, cx| {
-                if this.form.is_none() {
+                if this.form.is_none() && !window.has_active_dialog(cx) {
                     this.search.update(cx, |input, cx| input.focus(window, cx));
                 }
             }))
-            .on_action(cx.listener(|this, _: &Reload, _, cx| {
-                if this.form.is_none() {
+            .on_action(cx.listener(|this, _: &Reload, window, cx| {
+                if this.form.is_none() && !window.has_active_dialog(cx) {
                     this.fetch(false, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &Up, window, cx| {
-                if this.form.is_none() {
+                if this.form.is_none() && !window.has_active_dialog(cx) {
                     this.up(window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &Upload, _, cx| this.upload_prompt(cx)))
+            .on_action(cx.listener(|this, _: &Upload, window, cx| {
+                if !window.has_active_dialog(cx) {
+                    this.upload_prompt(cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &Previous, window, cx| {
                 if this.focus.is_focused(window) && this.form.is_none() {
                     this.step(false, cx);
@@ -947,8 +951,33 @@ impl Explorer {
                         d.child(self.path_details(address, cx))
                     })
                     .when(entry.kind == Kind::Object, |d| {
-                        d.child(detail("Size", bytes(entry.size)))
-                            .child(detail("Modified", storage::format_date(&entry.modified)))
+                        let file = entry.clone();
+                        d.child(
+                            explorer_button(
+                                "preview-object",
+                                rgb(SELECTED).into(),
+                                BLUE,
+                                SIDEBAR_PRESSED,
+                                0xcdddf6,
+                                cx,
+                            )
+                            .h(px(32.))
+                            .w_full()
+                            .mb_4()
+                            .child(button_label(
+                                "eye",
+                                "Preview file",
+                                BLUE,
+                                FontWeight::SEMIBOLD,
+                            ))
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.open_preview(file.clone(), window, cx);
+                                },
+                            )),
+                        )
+                        .child(detail("Size", bytes(entry.size)))
+                        .child(detail("Modified", storage::format_date(&entry.modified)))
                     })
                     .when(selected.is_none(), |d| {
                         d.child(
@@ -1277,7 +1306,7 @@ pub(super) fn kit_icon(name: &str) -> Icon {
     Icon::default().path(SharedString::from(format!("icons/{name}.svg")))
 }
 
-fn icon_button(id: impl Into<ElementId>, name: &str, label: &'static str) -> Button {
+pub(super) fn icon_button(id: impl Into<ElementId>, name: &str, label: &'static str) -> Button {
     Button::new(id)
         .ghost()
         .small()

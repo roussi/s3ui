@@ -29,6 +29,10 @@ The sample bucket is available without credentials. Live connections support bro
 
 For multiple files, use the row checkboxes. The header checkbox selects all loaded files matching the current filter. Open **Download** to save the checked files to a local folder, or **Delete** to review and confirm removal. Batch downloads skip existing local filenames. The bottom-right **Transfers** panel shows per-file progress, queued files, and upload or download results. Collapse it while working or clear completed entries.
 
+Double-click a file, press **Enter** on its row, or choose **Preview file** in Details. CSV, TSV, and Excel workbooks (`.xlsx` and `.xlsm`) open in a table. Excel previews show stored cell values and let you switch worksheets. On macOS, PDFs have page and zoom controls, and Word, RTF, and OpenDocument files show extracted text.
+
+Use **Find in file** or **Cmd+F** to jump between matches. Search covers the cells in the current worksheet, the rows or lines shown in a partial preview, or the text layer in a PDF. Text previews show up to 64 KiB and delimited files use up to 4 MiB. Use **Download file** for the full file or for unsupported formats.
+
 Up to three uploads and three downloads run at the same time. Files of 64 MiB or more use up to three concurrent 16 MiB parts per file when the endpoint supports multipart uploads or verified byte ranges. Unsupported endpoints fall back to a single stream. Transient part errors retry without restarting the whole file.
 
 Connection settings are stored under `~/Library/Application Support/S3UI` on macOS. Secret keys and session tokens are stored in the macOS Keychain. On other platforms, connections are held for the current session.

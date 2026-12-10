@@ -1,4 +1,5 @@
 mod explorer;
+mod preview;
 mod storage;
 
 use std::borrow::Cow;

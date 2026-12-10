@@ -6,11 +6,15 @@ publish = false
 
 [dependencies]
 anyhow = "1"
+async_zip = { version = "0.0.17", features = ["deflate"] }
 chrono = "0.4"
+csv = "1.4.0"
 futures-channel = "0.3"
+futures-lite = "2.6.1"
 gpui = { version = "0.2.2", features = ["runtime_shaders"] }
 gpui-component = "0.5.1"
 hmac = "0.12"
+image = { version = "0.25", default-features = false }
 mime_guess = "2"
 percent-encoding = "2"
 quick-xml = { version = "0.42", features = ["serialize"] }
@@ -25,6 +29,9 @@ uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"
+
+[build-dependencies]
+cc = "1"
 
 [dev-dependencies]
 ureq = { version = "3", default-features = false, features = ["_test"] }

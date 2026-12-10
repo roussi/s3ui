@@ -1,4 +1,5 @@
 mod batch;
+mod transfers;
 mod view;
 
 use std::{
@@ -8,12 +9,13 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use futures_channel::oneshot;
 use gpui::*;
 use gpui_component::input::{InputEvent, InputState};
 
 use crate::storage::{self, Connection, Credentials, Entry, Kind, Page, S3};
+use transfers::{FileJob, TransferQueue};
 
 actions!(
     explorer,
@@ -157,6 +159,7 @@ pub struct Explorer {
     ascending: bool,
     scroll: ScrollHandle,
     transfer: Option<Transfer>,
+    file_transfers: TransferQueue,
     copied_path: Option<(String, Task<()>)>,
 }
 
@@ -199,6 +202,7 @@ impl Explorer {
             ascending: true,
             scroll: ScrollHandle::new(),
             transfer: None,
+            file_transfers: TransferQueue::default(),
             copied_path: None,
         };
         if let Some(first) = this.connections.first() {
@@ -618,6 +622,10 @@ impl Explorer {
     }
 
     fn transferring(&self) -> bool {
+        self.file_transfers.running() || self.deleting()
+    }
+
+    fn deleting(&self) -> bool {
         self.transfer
             .as_ref()
             .is_some_and(|transfer| transfer.running)
@@ -626,7 +634,7 @@ impl Explorer {
     fn upload_prompt(&mut self, cx: &mut Context<Self>) {
         let Some(target) = self
             .upload_target()
-            .filter(|_| !self.transferring() && self.form.is_none())
+            .filter(|_| !self.deleting() && self.form.is_none())
         else {
             return;
         };
@@ -656,67 +664,7 @@ impl Explorer {
         target: (Arc<S3>, String, String),
         cx: &mut Context<Self>,
     ) {
-        if self.transferring() || paths.is_empty() {
-            return;
-        }
-        let count = paths.len();
-        let (client, bucket, prefix) = target;
-        self.transfer = Some(Transfer {
-            title: "Uploading files".into(),
-            detail: format!("{count} to {bucket}"),
-            error: false,
-            running: true,
-        });
-        cx.notify();
-        let refresh_client = client.clone();
-        let refresh_bucket = bucket.clone();
-        let refresh_prefix = prefix.clone();
-        let job = worker(move || {
-            let mut completed = 0;
-            let mut first_error = None;
-            for path in paths {
-                let result = upload_file(&client, &bucket, &prefix, &path);
-                match result {
-                    Ok(()) => completed += 1,
-                    Err(error) => {
-                        first_error.get_or_insert_with(|| {
-                            format!(
-                                "{} · {error}",
-                                path.file_name().unwrap_or_default().to_string_lossy()
-                            )
-                        });
-                    }
-                }
-            }
-            (completed, first_error)
-        });
-        cx.spawn(async move |entity, cx| {
-            let (completed, error) = job
-                .await
-                .unwrap_or((0, Some("The transfer stopped.".into())));
-            let _ = entity.update(cx, |this, cx| {
-                this.report(
-                    format!("{completed} of {count} uploaded"),
-                    error
-                        .clone()
-                        .unwrap_or_else(|| "Files are ready in the destination bucket.".into()),
-                    error.is_some(),
-                );
-                if completed > 0
-                    && this
-                        .upload_target()
-                        .is_some_and(|(active, bucket, prefix)| {
-                            Arc::ptr_eq(&active, &refresh_client)
-                                && bucket == refresh_bucket
-                                && prefix == refresh_prefix
-                        })
-                {
-                    this.fetch(false, cx);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.start_file_transfers(paths.into_iter().map(FileJob::Upload).collect(), target, cx);
     }
 
     fn copy_path(&mut self, path: String, cx: &mut Context<Self>) {
@@ -745,8 +693,7 @@ impl Explorer {
     }
 
     fn download_one(&mut self, entry: Entry, cx: &mut Context<Self>) {
-        let Some((client, bucket, _)) = self.upload_target().filter(|_| !self.transferring())
-        else {
+        let Some(target) = self.upload_target().filter(|_| !self.deleting()) else {
             return;
         };
         let directory = std::env::var_os("HOME")
@@ -758,50 +705,21 @@ impl Explorer {
         cx.spawn(async move |entity, cx| {
             let result = picker.await;
             let _ = entity.update(cx, |this, cx| match result {
-                Ok(Ok(Some(path))) if !this.transferring() => {
-                    this.run_download(client, bucket, entry.key, path, cx)
+                Ok(Ok(Some(destination))) => {
+                    let file = FileJob::Download {
+                        name: entry.name().to_owned(),
+                        key: entry.key,
+                        destination,
+                        overwrite: true,
+                        size: entry.size,
+                    };
+                    this.start_file_transfers(vec![file], target, cx);
                 }
                 Ok(Err(error)) => {
                     this.report("Could not choose destination", error.to_string(), true);
                     cx.notify();
                 }
                 _ => {}
-            });
-        })
-        .detach();
-    }
-
-    fn run_download(
-        &mut self,
-        client: Arc<S3>,
-        bucket: String,
-        key: String,
-        path: PathBuf,
-        cx: &mut Context<Self>,
-    ) {
-        let name = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_string();
-        self.transfer = Some(Transfer {
-            title: "Downloading".into(),
-            detail: name.clone(),
-            error: false,
-            running: true,
-        });
-        cx.notify();
-        let job = worker(move || client.download(&bucket, &key, &path));
-        cx.spawn(async move |entity, cx| {
-            let result = job
-                .await
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("The download stopped.")));
-            let _ = entity.update(cx, |this, cx| {
-                match result {
-                    Ok(()) => this.report("Download complete", name, false),
-                    Err(error) => this.report("Download failed", error.to_string(), true),
-                }
-                cx.notify();
             });
         })
         .detach();
@@ -835,18 +753,6 @@ fn worker<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> oneshot:
         let _ = tx.send(f());
     });
     rx
-}
-
-fn upload_file(client: &S3, bucket: &str, prefix: &str, path: &std::path::Path) -> Result<()> {
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .context("The file name must be valid UTF-8.")?;
-    let key = format!("{prefix}{name}");
-    if key.len() > 1024 {
-        bail!("The object key exceeds 1,024 bytes.");
-    }
-    client.upload(bucket, &key, path)
 }
 
 fn demo_root() -> Location {

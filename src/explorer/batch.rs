@@ -51,8 +51,7 @@ impl Explorer {
     }
 
     fn pick_batch_download(&mut self, entries: Vec<Entry>, cx: &mut Context<Self>) {
-        let Some((client, bucket, _)) = self.upload_target().filter(|_| !self.transferring())
-        else {
+        let Some(target) = self.upload_target().filter(|_| !self.deleting()) else {
             return;
         };
         let picker = cx.prompt_for_paths(PathPromptOptions {
@@ -64,17 +63,23 @@ impl Explorer {
         cx.spawn(async move |entity, cx| {
             let result = picker.await;
             let _ = entity.update(cx, |this, cx| match result {
-                Ok(Ok(Some(paths))) if !this.transferring() => {
+                Ok(Ok(Some(paths))) if !this.deleting() => {
                     if let Some(directory) = paths.into_iter().next() {
-                        this.run_batch(
-                            entries,
-                            Batch::Download {
-                                directory,
-                                client,
-                                bucket,
-                            },
-                            cx,
-                        );
+                        let jobs = entries
+                            .into_iter()
+                            .map(|entry| {
+                                let name = entry.name().to_owned();
+                                let destination = directory.join(local_filename(&name));
+                                FileJob::Download {
+                                    key: entry.key,
+                                    name,
+                                    destination,
+                                    overwrite: false,
+                                    size: entry.size,
+                                }
+                            })
+                            .collect();
+                        this.start_file_transfers(jobs, target, cx);
                     }
                 }
                 Ok(Err(error)) => {
@@ -116,14 +121,7 @@ impl Explorer {
             window.close_dialog(cx);
             let _ = entity.update(cx, |this, cx| {
                 if !this.transferring() && this.active == active && this.location == folder {
-                    this.run_batch(
-                        entries.clone(),
-                        Batch::Delete {
-                            client: client.clone(),
-                            bucket: bucket.clone(),
-                        },
-                        cx,
-                    );
+                    this.delete_files(entries.clone(), client.clone(), bucket.clone(), cx);
                 }
             });
         });
@@ -197,14 +195,18 @@ impl Explorer {
         });
     }
 
-    fn run_batch(&mut self, entries: Vec<Entry>, operation: Batch, cx: &mut Context<Self>) {
+    fn delete_files(
+        &mut self,
+        entries: Vec<Entry>,
+        client: Arc<S3>,
+        bucket: String,
+        cx: &mut Context<Self>,
+    ) {
         let active = self.active.clone();
         let location = self.location.clone();
         let count = entries.len();
-        let action = operation.action();
-        let refresh = matches!(operation, Batch::Delete { .. });
         self.transfer = Some(Transfer {
-            title: action.0.into(),
+            title: "Deleting files".into(),
             detail: format!("{count} {}", if count == 1 { "file" } else { "files" }),
             error: false,
             running: true,
@@ -214,7 +216,7 @@ impl Explorer {
             let mut completed = 0;
             let mut first_error = None;
             for entry in &entries {
-                match operation.apply(entry) {
+                match client.delete_object(&bucket, &entry.key) {
                     Ok(()) => completed += 1,
                     Err(error) => {
                         first_error.get_or_insert_with(|| format!("{} · {error:#}", entry.name()));
@@ -230,11 +232,11 @@ impl Explorer {
             let _ = entity.update(cx, |this, cx| {
                 let failed = error.is_some();
                 this.report(
-                    format!("{completed} of {count} {}", action.1),
+                    format!("{completed} of {count} deleted"),
                     error.unwrap_or_default(),
                     failed,
                 );
-                if refresh && this.active == active && this.location == location {
+                if this.active == active && this.location == location {
                     this.fetch(false, cx);
                 }
                 cx.notify();
@@ -312,39 +314,4 @@ fn delete_details(location: &str, preview: &[String], count: usize) -> Div {
                     )
                 }),
         )
-}
-
-enum Batch {
-    Download {
-        directory: PathBuf,
-        client: Arc<S3>,
-        bucket: String,
-    },
-    Delete {
-        client: Arc<S3>,
-        bucket: String,
-    },
-}
-
-impl Batch {
-    fn action(&self) -> (&'static str, &'static str) {
-        match self {
-            Self::Download { .. } => ("Downloading files", "downloaded"),
-            Self::Delete { .. } => ("Deleting files", "deleted"),
-        }
-    }
-
-    fn apply(&self, entry: &Entry) -> Result<()> {
-        match self {
-            Self::Download {
-                directory,
-                client,
-                bucket,
-            } => {
-                let destination = directory.join(local_filename(entry.name()));
-                client.download_new(bucket, &entry.key, &destination)
-            }
-            Self::Delete { client, bucket } => client.delete_object(bucket, &entry.key),
-        }
-    }
 }

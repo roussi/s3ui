@@ -15,8 +15,8 @@ pub(super) const LINE: u32 = 0xe0e7f0;
 const SIDE: u32 = 0xf3f6fa;
 pub(super) const CANVAS: u32 = 0xffffff;
 pub(super) const WASH: u32 = 0xf8fafd;
-const BLUE: u32 = 0x285cce;
-const SELECTED: u32 = 0xe8f0ff;
+pub(super) const BLUE: u32 = 0x285cce;
+pub(super) const SELECTED: u32 = 0xe8f0ff;
 pub(super) const ERROR: u32 = 0xa33445;
 pub(super) const SIDEBAR_HOVER: u32 = 0xe9eff7;
 pub(super) const SIDEBAR_PRESSED: u32 = 0xdce7f5;
@@ -34,6 +34,7 @@ impl Render for Explorer {
             None => self.workspace(compact, cx).into_any_element(),
         };
         div()
+            .relative()
             .size_full()
             .flex()
             .bg(rgb(CANVAS))
@@ -94,6 +95,7 @@ impl Render for Explorer {
             }))
             .child(self.sidebar(compact, blocked, cx))
             .child(content)
+            .children(self.transfers_panel(cx))
             .children(Root::render_dialog_layer(window, cx))
     }
 }
@@ -103,8 +105,8 @@ impl Explorer {
         let width = if compact { 192. } else { 228. };
         let upload_hint = if self.form.is_some() {
             Some("Finish editing the connection to upload files")
-        } else if self.transferring() {
-            Some("Wait for the current transfer to finish")
+        } else if self.deleting() {
+            Some("Wait for deletion to finish")
         } else if self.active.is_none() {
             Some("Connect to your own bucket to upload files")
         } else if self.upload_target().is_none() && self.loading {
@@ -363,7 +365,7 @@ impl Explorer {
         } else {
             format!("{} of {} items", entries.len(), self.entries.len())
         };
-        let supports_drop = self.upload_target().is_some() && !self.transferring();
+        let supports_drop = self.upload_target().is_some() && !self.deleting();
         let checked = self.checked_files.len();
         let visible_file_count = entries
             .iter()
@@ -817,8 +819,8 @@ impl Explorer {
     ) -> Button {
         let unavailable = if self.active.is_none() {
             Some("Downloads are unavailable in the sample bucket")
-        } else if self.transferring() {
-            Some("Wait for the current transfer to finish")
+        } else if self.deleting() {
+            Some("Wait for deletion to finish")
         } else if checked == 0 && !selected.is_some_and(|entry| entry.kind == Kind::Object) {
             Some("Select a file to download")
         } else if self.upload_target().is_none() {
@@ -1271,7 +1273,7 @@ pub(super) fn icon(name: &str, size: f32) -> Icon {
     kit_icon(name).size(px(size)).flex_shrink_0()
 }
 
-fn kit_icon(name: &str) -> Icon {
+pub(super) fn kit_icon(name: &str) -> Icon {
     Icon::default().path(SharedString::from(format!("icons/{name}.svg")))
 }
 
@@ -1475,7 +1477,7 @@ pub(super) fn entry_kind(entry: &Entry) -> &'static str {
     }
 }
 
-fn bytes(bytes: u64) -> String {
+pub(super) fn bytes(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["KiB", "MiB", "GiB", "TiB"];
     if bytes < 1024 {
         return format!("{bytes} B");

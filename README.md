@@ -27,7 +27,9 @@ Open **Add connection** and enter a name, region, access key, and secret. Leave 
 
 The sample bucket is available without credentials. Live connections support browsing by prefix, sorting, filtering loaded entries, list and icon views, and copying S3 paths. Upload files with the picker or drop them into the explorer. Select an object and click **Download** to save it locally. Uploads use a single PUT up to 5 GB per file and request conditional creation to protect existing keys.
 
-For multiple files, use the row checkboxes. The header checkbox selects all loaded files matching the current filter. Open **Download** to save the checked files to a local folder, or **Delete** to review and confirm removal. Batch downloads skip existing local filenames.
+For multiple files, use the row checkboxes. The header checkbox selects all loaded files matching the current filter. Open **Download** to save the checked files to a local folder, or **Delete** to review and confirm removal. Batch downloads skip existing local filenames. The bottom-right **Transfers** panel shows per-file progress, queued files, and upload or download results. Collapse it while working or clear completed entries.
+
+Up to three uploads and three downloads run at the same time. Files of 64 MiB or more use up to three concurrent 16 MiB parts per file when the endpoint supports multipart uploads or verified byte ranges. Unsupported endpoints fall back to a single stream. Transient part errors retry without restarting the whole file.
 
 Connection settings are stored under `~/Library/Application Support/S3UI` on macOS. Secret keys and session tokens are stored in the macOS Keychain. On other platforms, connections are held for the current session.
 

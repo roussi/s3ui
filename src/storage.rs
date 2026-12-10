@@ -1,3 +1,5 @@
+mod parallel;
+
 use std::{
     collections::HashMap,
     fs::{self, File},
@@ -142,7 +144,11 @@ impl S3 {
         let agent = Agent::config_builder()
             .max_redirects(0)
             .http_status_as_error(false)
+            .max_idle_connections(24)
+            .max_idle_connections_per_host(18)
             .timeout_connect(Some(Duration::from_secs(12)))
+            .timeout_per_read(Some(Duration::from_secs(30)))
+            .timeout_per_write(Some(Duration::from_secs(30)))
             .timeout_recv_response(Some(Duration::from_secs(45)))
             .timeout_send_body(Some(Duration::from_secs(3600)))
             .timeout_recv_body(Some(Duration::from_secs(3600)))
@@ -163,7 +169,7 @@ impl S3 {
 
     pub fn list(&self, bucket: Option<&str>, prefix: &str, next: Option<&str>) -> Result<Page> {
         let Some(bucket) = bucket else {
-            let response = self.request("GET", None, "", &[], EMPTY_HASH, None)?;
+            let response = self.request("GET", None, "", &[], &[], None)?;
             let buckets: BucketList = xml(response)?;
             return Ok(Page {
                 entries: buckets
@@ -190,14 +196,14 @@ impl S3 {
         if let Some(next) = next {
             query.push(("continuation-token", next));
         }
-        let response = match self.request("GET", Some(bucket), "", &query, EMPTY_HASH, None) {
+        let response = match self.request("GET", Some(bucket), "", &query, &[], None) {
             Err(error) if self.connection.endpoint.is_empty() => {
                 if let Some(region) = error.downcast_ref::<BucketRegion>() {
                     self.bucket_regions
                         .lock()
                         .unwrap()
                         .insert(bucket.to_owned(), region.0.clone());
-                    self.request("GET", Some(bucket), "", &query, EMPTY_HASH, None)?
+                    self.request("GET", Some(bucket), "", &query, &[], None)?
                 } else {
                     return Err(error);
                 }
@@ -248,46 +254,68 @@ impl S3 {
         })
     }
 
-    pub fn download(&self, bucket: &str, key: &str, destination: &Path) -> Result<()> {
-        self.download_temp(bucket, key, destination)?
-            .persist(destination)
-            .context("Could not save the downloaded file.")?;
-        Ok(())
-    }
-
-    pub fn download_new(&self, bucket: &str, key: &str, destination: &Path) -> Result<()> {
-        ensure!(
-            !destination.exists(),
-            "A local file with this name already exists."
-        );
-        self.download_temp(bucket, key, destination)?
-            .persist_noclobber(destination)
-            .context("Could not save the downloaded file without overwriting an existing file.")?;
-        Ok(())
-    }
-
-    fn download_temp(
+    pub fn download(
         &self,
         bucket: &str,
         key: &str,
         destination: &Path,
-    ) -> Result<tempfile::NamedTempFile> {
-        let response = self.request("GET", Some(bucket), key, &[], EMPTY_HASH, None)?;
+        overwrite: bool,
+        expected_size: Option<u64>,
+        mut progress: impl FnMut(TransferUpdate) + Send,
+    ) -> Result<u64> {
+        ensure!(
+            overwrite || !destination.exists(),
+            "A local file with this name already exists."
+        );
         let parent = destination
             .parent()
             .context("Choose a destination folder.")?;
         let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-        io::copy(&mut response.into_body().into_reader(), &mut temp)?;
+        let ranged = if expected_size.is_some_and(|size| size >= parallel::PARALLEL_THRESHOLD) {
+            self.download_ranges(bucket, key, temp.path(), &mut progress)?
+        } else {
+            None
+        };
+        let bytes = if let Some(bytes) = ranged {
+            bytes
+        } else {
+            let response = self.request("GET", Some(bucket), key, &[], &[], None)?;
+            temp.as_file().set_len(0)?;
+            let body = response.into_body();
+            let total = body.content_length();
+            progress(TransferUpdate::Streaming { bytes: 0, total });
+            let reader = ProgressReader::new(body.into_reader(), |bytes| {
+                progress(TransferUpdate::Streaming { bytes, total });
+            });
+            io::copy(
+                &mut io::BufReader::with_capacity(128 * 1024, reader),
+                &mut temp,
+            )?
+        };
         temp.as_file().sync_all()?;
-        Ok(temp)
+        if overwrite {
+            temp.persist(destination)
+                .context("Could not save the downloaded file.")?;
+        } else {
+            temp.persist_noclobber(destination).context(
+                "Could not save the downloaded file without overwriting an existing file.",
+            )?;
+        }
+        Ok(bytes)
     }
 
     pub fn delete_object(&self, bucket: &str, key: &str) -> Result<()> {
-        self.request("DELETE", Some(bucket), key, &[], EMPTY_HASH, None)?;
+        self.request("DELETE", Some(bucket), key, &[], &[], None)?;
         Ok(())
     }
 
-    pub fn upload(&self, bucket: &str, key: &str, path: &Path) -> Result<()> {
+    pub fn upload(
+        &self,
+        bucket: &str,
+        key: &str,
+        path: &Path,
+        mut progress: impl FnMut(TransferUpdate) + Send,
+    ) -> Result<u64> {
         let mut file = File::open(path)?;
         let metadata = file.metadata()?;
         ensure!(metadata.is_file(), "Choose a regular file.");
@@ -296,22 +324,65 @@ impl S3 {
             length <= 5_000_000_000,
             "This version supports uploads up to 5 GB per file."
         );
-        let mut hash = Sha256::new();
-        let hashed = io::copy(&mut (&mut file).take(length), &mut hash)?;
-        ensure!(
-            hashed == length,
-            "The file changed while preparing the upload."
-        );
-        file.rewind()?;
+        if length >= parallel::PARALLEL_THRESHOLD
+            && let Some(bytes) = self.upload_parts(bucket, key, &mut file, length, &mut progress)?
+        {
+            return Ok(bytes);
+        }
+        progress(TransferUpdate::Preparing {
+            bytes: 0,
+            total: length,
+        });
+        let (hash, source): (_, Box<dyn Read>) = if length <= 8 * 1024 * 1024 {
+            // Hash and send the same buffered bytes, without a second file read.
+            let mut data = vec![0; length as usize];
+            file.read_exact(&mut data)?;
+            progress(TransferUpdate::Preparing {
+                bytes: length,
+                total: length,
+            });
+            (Sha256::digest(&data), Box::new(io::Cursor::new(data)))
+        } else {
+            let mut hash = Sha256::new();
+            let reader = ProgressReader::new((&mut file).take(length), |bytes| {
+                progress(TransferUpdate::Preparing {
+                    bytes,
+                    total: length,
+                });
+            });
+            let hashed = io::copy(
+                &mut io::BufReader::with_capacity(128 * 1024, reader),
+                &mut hash,
+            )?;
+            ensure!(
+                hashed == length,
+                "The file changed while preparing the upload."
+            );
+            file.rewind()?;
+            (hash.finalize(), Box::new(file.take(length)))
+        };
+
+        let total = Some(length);
+        progress(TransferUpdate::Streaming { bytes: 0, total });
+        let mut reader = ProgressReader::new(source, move |bytes| {
+            progress(TransferUpdate::Streaming { bytes, total });
+        });
         self.request(
             "PUT",
             Some(bucket),
             key,
             &[],
-            &format!("{:x}", hash.finalize()),
-            Some((file, length)),
+            &[("if-none-match", "*")],
+            Some(SignedBody {
+                hash: &format!("{hash:x}"),
+                body: SendBody::from_reader(&mut reader),
+                length,
+                content_type: mime_guess::from_path(key)
+                    .first_or_octet_stream()
+                    .essence_str(),
+            }),
         )?;
-        Ok(())
+        Ok(length)
     }
 
     fn request(
@@ -320,8 +391,8 @@ impl S3 {
         bucket: Option<&str>,
         key: &str,
         query: &[(&str, &str)],
-        payload_hash: &str,
-        upload: Option<(File, u64)>,
+        extra_headers: &[(&str, &str)],
+        payload: Option<SignedBody<'_>>,
     ) -> Result<Response<Body>> {
         let region = bucket
             .and_then(|bucket| self.bucket_regions.lock().unwrap().get(bucket).cloned())
@@ -372,6 +443,7 @@ impl S3 {
             uri.push_str(&canonical_query);
         }
 
+        let payload_hash = payload.as_ref().map_or(EMPTY_HASH, |payload| payload.hash);
         let now = Utc::now();
         let date = now.format("%Y%m%d").to_string();
         let timestamp = now.format("%Y%m%dT%H%M%SZ").to_string();
@@ -380,8 +452,9 @@ impl S3 {
             ("x-amz-content-sha256", payload_hash),
             ("x-amz-date", timestamp.as_str()),
         ];
-        if upload.is_some() {
-            headers.push(("if-none-match", "*"));
+        headers.extend_from_slice(extra_headers);
+        if let Some(payload) = &payload {
+            headers.push(("content-type", payload.content_type));
         }
         if !self.credentials.token.is_empty() {
             headers.push(("x-amz-security-token", &self.credentials.token));
@@ -414,26 +487,21 @@ impl S3 {
         for (name, value) in headers {
             request = request.header(name, value);
         }
-        let body = if let Some((file, length)) = upload {
-            request = request.header("Content-Length", length).header(
-                "Content-Type",
-                mime_guess::from_path(key)
-                    .first_or_octet_stream()
-                    .essence_str(),
-            );
-            SendBody::from_owned_reader(file.take(length))
+        let response = if let Some(payload) = payload {
+            self.agent.run(
+                request
+                    .header("Content-Length", payload.length)
+                    .body(payload.body)?,
+            )
         } else {
-            SendBody::none()
-        };
-        let response = self
-            .agent
-            .run(request.body(body)?)
-            .map_err(|error| anyhow::anyhow!("Could not reach the S3 endpoint ({error})."))?;
+            self.agent.run(request.body(())?)
+        }
+        .context("Could not reach the S3 endpoint")?;
         let status = response.status();
         if status.is_success() {
             return Ok(response);
         }
-        if status.as_u16() == 412 && method == "PUT" {
+        if status.as_u16() == 412 && extra_headers.contains(&("if-none-match", "*")) {
             bail!("An object with this name already exists.");
         }
         let expected_region = response
@@ -455,12 +523,69 @@ impl S3 {
             .read_to_string(&mut message)
             .ok()
             .and_then(|_| quick_xml::de::from_str::<S3Error>(&message).ok());
-        match parsed {
-            Some(error) if !error.code.is_empty() => {
-                bail!("S3 returned {} (HTTP {}).", error.code, status.as_u16())
-            }
-            _ => bail!("S3 returned HTTP {}.", status.as_u16()),
+        Err(HttpFailure {
+            status: status.as_u16(),
+            code: parsed.map(|error| error.code).unwrap_or_default(),
         }
+        .into())
+    }
+}
+
+struct SignedBody<'a> {
+    hash: &'a str,
+    body: SendBody<'a>,
+    length: u64,
+    content_type: &'a str,
+}
+
+#[derive(Debug)]
+struct HttpFailure {
+    status: u16,
+    code: String,
+}
+
+impl std::fmt::Display for HttpFailure {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.code.is_empty() {
+            write!(out, "S3 returned HTTP {}.", self.status)
+        } else {
+            write!(out, "S3 returned {} (HTTP {}).", self.code, self.status)
+        }
+    }
+}
+
+impl std::error::Error for HttpFailure {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransferUpdate {
+    Preparing { bytes: u64, total: u64 },
+    Streaming { bytes: u64, total: Option<u64> },
+}
+
+struct ProgressReader<R, F> {
+    inner: R,
+    update: F,
+    bytes: u64,
+}
+
+impl<R, F> ProgressReader<R, F> {
+    fn new(inner: R, update: F) -> Self {
+        Self {
+            inner,
+            update,
+            bytes: 0,
+        }
+    }
+}
+
+impl<R: Read, F: FnMut(u64)> Read for ProgressReader<R, F> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = self.inner.read(buffer)?;
+        if count > 0 {
+            self.bytes += count as u64;
+            (self.update)(self.bytes);
+        }
+        Ok(count)
     }
 }
 
@@ -860,15 +985,54 @@ mod tests {
         );
         let target = tempfile::tempdir()?;
         let path = target.path().join("download");
-        client.download("my-bucket", &page.entries[1].key, &path)?;
+        let mut download_updates = Vec::new();
+        assert_eq!(
+            client.download(
+                "my-bucket",
+                &page.entries[1].key,
+                &path,
+                true,
+                None,
+                |update| { download_updates.push(update) },
+            )?,
+            5
+        );
+        assert_eq!(
+            download_updates.first(),
+            Some(&TransferUpdate::Streaming {
+                bytes: 0,
+                total: Some(5)
+            })
+        );
+        assert_eq!(
+            download_updates.last(),
+            Some(&TransferUpdate::Streaming {
+                bytes: 5,
+                total: Some(5)
+            })
+        );
         assert_eq!(fs::read(&path)?, b"hello");
         let batch_path = target.path().join("batch-download");
-        client.download_new("my-bucket", &page.entries[1].key, &batch_path)?;
+        client.download(
+            "my-bucket",
+            &page.entries[1].key,
+            &batch_path,
+            false,
+            None,
+            |_| {},
+        )?;
         assert_eq!(fs::read(&batch_path)?, b"hello");
         fs::write(&batch_path, b"preserve me")?;
         assert!(
             client
-                .download_new("my-bucket", &page.entries[1].key, &batch_path)
+                .download(
+                    "my-bucket",
+                    &page.entries[1].key,
+                    &batch_path,
+                    false,
+                    None,
+                    |_| {}
+                )
                 .is_err()
         );
         assert_eq!(fs::read(&batch_path)?, b"preserve me");
@@ -880,10 +1044,32 @@ mod tests {
                 .to_string()
                 .contains("AccessDenied")
         );
-        client.upload("my-bucket", "docs/new file.txt", &path)?;
+        let upload_updates = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let captured = upload_updates.clone();
+        assert_eq!(
+            client.upload("my-bucket", "docs/new file.txt", &path, move |update| {
+                captured.lock().unwrap().push(update);
+            })?,
+            5
+        );
+        assert_eq!(
+            *upload_updates.lock().unwrap(),
+            vec![
+                TransferUpdate::Preparing { bytes: 0, total: 5 },
+                TransferUpdate::Preparing { bytes: 5, total: 5 },
+                TransferUpdate::Streaming {
+                    bytes: 0,
+                    total: Some(5)
+                },
+                TransferUpdate::Streaming {
+                    bytes: 5,
+                    total: Some(5)
+                },
+            ]
+        );
         assert!(
             client
-                .upload("my-bucket", "already-there", &path)
+                .upload("my-bucket", "already-there", &path, |_| {})
                 .unwrap_err()
                 .to_string()
                 .contains("already exists")

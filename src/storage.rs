@@ -27,7 +27,7 @@ pub use browse::{
     FolderPath, ObjectInfo, ObjectVersion, PinnedFolder, VersionCursor, VersionPage, load_pins,
     save_pins,
 };
-pub use edit::{Conflict, ObjectEdit, Relocation, RelocationReport};
+pub use edit::{Conflict, FolderDeletion, ObjectEdit, Relocation, RelocationReport};
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Connection {

@@ -410,21 +410,27 @@ pub struct NameChange {
     name: String,
 }
 
+pub enum Edit {
+    CreateFolder,
+    RenameFile,
+    RenameFolder,
+}
+
 pub async fn edit(
     app: Arc<App>,
     query: ObjectQuery,
     change: NameChange,
-    rename: bool,
+    action: Edit,
 ) -> ApiResult {
     let bucket = query
         .bucket
         .as_deref()
         .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "Choose a bucket."))?;
     let profile = app.profile_for_bucket(&query.id, Some(bucket))?;
-    let edit = if rename {
-        ObjectEdit::rename(&query.key, &change.name)
-    } else {
-        ObjectEdit::folder(&query.key, &change.name)
+    let edit = match action {
+        Edit::CreateFolder => ObjectEdit::folder(&query.key, &change.name),
+        Edit::RenameFile => ObjectEdit::rename(&query.key, &change.name),
+        Edit::RenameFolder => ObjectEdit::rename_folder(&query.key, &change.name),
     }
     .map_err(ApiError::bad)?;
     let bucket = bucket.to_owned();
@@ -432,6 +438,19 @@ pub async fn edit(
         edit.apply(&profile.client, &bucket)
             .map_err(|error| ApiError::upstream(format!("{error:#}")))?;
         Ok(empty(StatusCode::NO_CONTENT))
+    })
+    .await
+}
+
+pub async fn delete_folder(app: Arc<App>, query: ObjectQuery) -> ApiResult {
+    let bucket = query.file()?.to_owned();
+    let profile = app.profile_for_bucket(&query.id, Some(&bucket))?;
+    blocking(move || {
+        let report = profile
+            .client
+            .delete_folder(&bucket, &query.key)
+            .map_err(ApiError::upstream)?;
+        json_reply(&report)
     })
     .await
 }

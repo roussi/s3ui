@@ -47,6 +47,41 @@ fn fixture() {
             assert_eq!(req.method(), "GET");
         },
     );
+    mock(
+        "web-test-bucket/?encoding-type=url&list-type=2&max-keys=250&prefix=remove%2F",
+        200,
+        br#"<ListBucketResult><EncodingType>url</EncodingType><IsTruncated>true</IsTruncated><NextContinuationToken>delete-folder-two</NextContinuationToken><Contents><Key>remove%2F</Key><Size>0</Size><LastModified>2026-01-02T03:04:05Z</LastModified></Contents></ListBucketResult>"#,
+        |_| {},
+    );
+    mock(
+        "web-test-bucket/?continuation-token=delete-folder-two",
+        200,
+        br#"<ListBucketResult><EncodingType>url</EncodingType><IsTruncated>false</IsTruncated><Contents><Key>remove%2Fsub%2Fx</Key><Size>1</Size><LastModified>2026-01-02T03:04:05Z</LastModified></Contents></ListBucketResult>"#,
+        |_| {},
+    );
+    mock(
+        "/web-test-bucket/remove/sub/x",
+        403,
+        b"<Error><Code>AccessDenied</Code></Error>",
+        |req| {
+            assert_eq!(req.method(), "DELETE");
+        },
+    );
+    mock("/web-test-bucket/remove/", 204, b"", |req| {
+        assert_eq!(req.method(), "DELETE");
+    });
+    mock(
+        "web-test-bucket/?encoding-type=url&list-type=2&max-keys=250&prefix=unsafe%2F",
+        200,
+        br#"<ListBucketResult><EncodingType>url</EncodingType><IsTruncated>false</IsTruncated><Contents><Key>other%2Ffile</Key><Size>1</Size><LastModified>2026-01-02T03:04:05Z</LastModified></Contents></ListBucketResult>"#,
+        |_| {},
+    );
+    mock(
+        "prefix=occupied%2F",
+        200,
+        br#"<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>occupied/file.txt</Key><Size>1</Size><LastModified>2026-01-02T03:04:05Z</LastModified></Contents></ListBucketResult>"#,
+        |req| assert_eq!(req.method(), "GET"),
+    );
     mock("web-test-bucket/?encoding-type=url&list-type=2", 200,
         br#"<ListBucketResult><EncodingType>url</EncodingType><IsTruncated>true</IsTruncated><NextContinuationToken>page-two</NextContinuationToken><Contents><Key>deep%2Fdata.csv</Key><Size>19</Size><LastModified>2026-01-02T03:04:05Z</LastModified></Contents><Contents><Key>skip.txt</Key><Size>5</Size><LastModified>2026-01-02T03:04:05Z</LastModified></Contents></ListBucketResult>"#,
         |req| assert!(!req.uri().query().unwrap().contains("delimiter")));
@@ -218,6 +253,18 @@ fn web_workflow_persists_connections_and_transfers_objects() -> Result<()> {
         let upload = payload(send(&reloaded, Method::PUT, &format!("/api/upload{target}&key=new+file.txt"), "hello, S3!").await).await;
         assert_eq!(upload["size"], 10);
 
+        let conflict = send(&reloaded, Method::POST, &format!("/api/rename-folder{target}&key=source%2F"), r#"{"name":"occupied"}"#).await;
+        assert_eq!(conflict.status(), StatusCode::BAD_GATEWAY);
+        let conflict = conflict.into_body().collect().await?.to_bytes();
+        assert!(String::from_utf8_lossy(&conflict).contains("A folder with this name already exists."));
+        let report = payload(send(&reloaded, Method::POST, &format!("/api/delete-folder{target}&key=remove%2F"), "").await).await;
+        assert_eq!(report["deleted"], 1);
+        assert_eq!(report["failed"], 1);
+        assert!(report["first_error"].as_str().unwrap().contains("remove/sub/x"));
+        for key in ["%2F", "unsafe%2F"] {
+            let response = send(&reloaded, Method::POST, &format!("/api/delete-folder{target}&key={key}"), "").await;
+            assert!(!response.status().is_success());
+        }
         let delete = payload(send(&reloaded, Method::POST, &format!("/api/delete{target}"), r#"["to-remove.txt"]"#).await).await;
         assert_eq!(delete["deleted"][0], "to-remove.txt");
 

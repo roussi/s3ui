@@ -6,8 +6,21 @@ const COPY_LIMIT: u64 = 5_000_000_000;
 
 /// A validated edit within a single bucket.
 pub struct ObjectEdit {
-    source: Option<String>,
+    action: EditAction,
     destination: String,
+}
+
+enum EditAction {
+    CreateFolder,
+    RenameFile(String),
+    RenameFolder(String),
+}
+
+#[derive(Default, Serialize)]
+pub struct FolderDeletion {
+    pub deleted: usize,
+    pub failed: usize,
+    pub first_error: Option<String>,
 }
 
 impl ObjectEdit {
@@ -20,7 +33,7 @@ impl ObjectEdit {
         let destination = format!("{prefix}{name}/");
         validate_key(&destination)?;
         Ok(Self {
-            source: None,
+            action: EditAction::CreateFolder,
             destination,
         })
     }
@@ -36,30 +49,56 @@ impl ObjectEdit {
         validate_key(&destination)?;
         ensure!(destination != key, "Enter a different name.");
         Ok(Self {
-            source: Some(key.to_owned()),
+            action: EditAction::RenameFile(key.to_owned()),
             destination,
         })
     }
 
-    pub fn apply(self, client: &S3, bucket: &str) -> Result<()> {
-        let Some(source) = self.source else {
-            client.request(
-                "PUT",
-                Some(bucket),
-                &self.destination,
-                &[],
-                &[("if-none-match", "*")],
-                Some(SignedBody {
-                    hash: EMPTY_HASH,
-                    body: SendBody::from_reader(&mut io::empty()),
-                    length: 0,
-                    content_type: "application/octet-stream",
-                }),
-            )?;
-            return Ok(());
-        };
-        client.rename_file(bucket, &source, &self.destination)
+    pub fn rename_folder(prefix: &str, name: &str) -> Result<Self> {
+        validate_folder_prefix(prefix)?;
+        let folder = prefix.strip_suffix('/').unwrap();
+        let parent = folder.rfind('/').map_or("", |index| &folder[..=index]);
+        let mut edit = Self::folder(parent, name)?;
+        ensure!(edit.destination != prefix, "Enter a different name.");
+        edit.action = EditAction::RenameFolder(prefix.to_owned());
+        Ok(edit)
     }
+
+    pub fn apply(self, client: &S3, bucket: &str) -> Result<()> {
+        match self.action {
+            EditAction::CreateFolder => {
+                client.request(
+                    "PUT",
+                    Some(bucket),
+                    &self.destination,
+                    &[],
+                    &[("if-none-match", "*")],
+                    Some(SignedBody {
+                        hash: EMPTY_HASH,
+                        body: SendBody::from_reader(&mut io::empty()),
+                        length: 0,
+                        content_type: "application/octet-stream",
+                    }),
+                )?;
+                Ok(())
+            }
+            EditAction::RenameFile(source) => {
+                client.rename_file(bucket, &source, &self.destination)
+            }
+            EditAction::RenameFolder(source) => {
+                client.rename_folder(bucket, &source, &self.destination)
+            }
+        }
+    }
+}
+
+fn validate_folder_prefix(prefix: &str) -> Result<()> {
+    validate_key(prefix)?;
+    ensure!(
+        prefix.ends_with('/') && !prefix.trim_matches('/').is_empty(),
+        "Choose a folder inside the bucket."
+    );
+    Ok(())
 }
 
 fn validate_name(name: &str) -> Result<()> {
@@ -298,6 +337,64 @@ impl S3 {
         Ok(!listing.entries.is_empty() || listing.next.is_some())
     }
 
+    fn rename_folder(&self, bucket: &str, source: &str, destination: &str) -> Result<()> {
+        ensure!(
+            !self.folder_exists(bucket, destination)?,
+            "A folder with this name already exists."
+        );
+        let objects = self.folder_objects(bucket, source, None)?;
+        ensure!(!objects.is_empty(), "This folder no longer exists.");
+        let plan = objects
+            .into_iter()
+            .map(|entry| {
+                let suffix = entry
+                    .key
+                    .strip_prefix(source)
+                    .context("The object is outside the source folder.")?;
+                let target = format!("{destination}{suffix}");
+                validate_key(&entry.key)?;
+                validate_key(&target)?;
+                Ok((entry.key, target))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut moved = 0;
+        for (key, target) in plan {
+            match self.relocate_file(bucket, &key, &target, true, Conflict::Skip) {
+                Ok(true) => moved += 1,
+                Ok(false) => bail!(
+                    "Renamed {moved} objects before stopping. The destination object {target} already exists."
+                ),
+                Err(error) => {
+                    return Err(error).with_context(|| {
+                        format!("Renamed {moved} objects before stopping at {key}.")
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn delete_folder(&self, bucket: &str, prefix: &str) -> Result<FolderDeletion> {
+        validate_folder_prefix(prefix)?;
+        let objects = self.folder_objects(bucket, prefix, None)?;
+        for entry in &objects {
+            validate_key(&entry.key)?;
+        }
+        let mut report = FolderDeletion::default();
+        for entry in objects {
+            match self.delete_object(bucket, &entry.key) {
+                Ok(()) => report.deleted += 1,
+                Err(error) => {
+                    report.failed += 1;
+                    report
+                        .first_error
+                        .get_or_insert_with(|| format!("{} · {error:#}", entry.key));
+                }
+            }
+        }
+        Ok(report)
+    }
+
     pub fn relocate(&self, bucket: &str, job: Relocation) -> Result<RelocationReport> {
         let destination = FolderPath::parse(&job.destination.to_string())?;
         ensure!(
@@ -334,23 +431,11 @@ impl S3 {
                         }
                         target = candidate.context("Could not find an available folder name.")?;
                     }
-                    let mut cursor = None;
-                    let mut seen = std::collections::HashSet::new();
-                    loop {
-                        let page =
-                            self.list_bucket(bucket, &entry.key, cursor.as_deref(), false)?;
-                        for item in page.entries {
-                            let relative = item.key.strip_prefix(&entry.key).context(
-                                "The endpoint returned an object outside the source folder.",
-                            )?;
-                            sources.insert(item.key.clone(), format!("{target}{relative}"));
-                        }
-                        cursor = page.next;
-                        let Some(token) = &cursor else { break };
-                        ensure!(
-                            seen.insert(token.clone()),
-                            "The endpoint repeated a folder listing cursor."
-                        );
+                    for item in self.folder_objects(bucket, &entry.key, None)? {
+                        let relative = item.key.strip_prefix(&entry.key).context(
+                            "The endpoint returned an object outside the source folder.",
+                        )?;
+                        sources.insert(item.key.clone(), format!("{target}{relative}"));
                     }
                 }
                 Kind::Bucket => bail!("Choose files or folders inside a bucket."),

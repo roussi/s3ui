@@ -644,7 +644,7 @@ function objectActions(entry) {
   actions.addEventListener('click', event => event.stopPropagation());
   actions.addEventListener('dblclick', event => event.stopPropagation());
   const rename = iconButton('Rename ' + name(entry), 'file-rename', () => openNameDialog(entry));
-  rename.disabled = model.loading || entry.key.endsWith('/');
+  rename.disabled = model.loading || (entry.kind === 'object' && entry.key.endsWith('/'));
   const download = iconButton('Download ' + name(entry), 'arrow-down-to-line', () => startDownload([entry]));
   const remove = iconButton('Delete ' + name(entry), 'trash', () => openDeleteDialog([entry]));
   remove.classList.add('delete-file');
@@ -722,7 +722,7 @@ function renderTableWindow(scrollTop = listing.scrollTop) {
     if (model.bucket) {
       const actions = row.insertCell();
       actions.className = 'column-actions';
-      if (entry.kind === 'object') actions.append(objectActions(entry));
+      if (entry.kind !== 'bucket') actions.append(objectActions(entry));
     }
   }
   addTableSpacer(body, entries.length - end);
@@ -752,7 +752,7 @@ function renderGrid(entries) {
     const box = bindEntry(card, entry);
     if (box) card.append(box);
     card.append(marker(descriptor(entry)[1]), entryName(entry));
-    if (entry.kind === 'object') card.append(objectActions(entry));
+    if (entry.kind !== 'bucket') card.append(objectActions(entry));
     grid.append(card);
   }
   content.append(grid);
@@ -874,11 +874,7 @@ function renderDetails(entry) {
     data.append(metadata, button('Metadata and versions', 'button detail-preview outline', () => inspectObject(item)));
   }
   if (entry?.kind === 'prefix') {
-    data.append(button('Download folder', 'button detail-preview outline', () => saveDownload({
-      title: name(entry) + '.zip', location: pathOf(entry),
-      selection: {id: model.profile.id, bucket: model.bucket, folder: entry.key},
-      total: 0,
-    }), 'arrow-down-to-line'));
+    data.append(button('Download folder', 'button detail-preview outline', () => startDownload([entry]), 'arrow-down-to-line'));
   }
   if (entry && entry.kind !== 'bucket') {
     data.append(button('Copy / move', 'button detail-preview outline', () => relocateEntries([entry]), 'copy'));
@@ -1092,6 +1088,15 @@ $('remove-connection').onclick = async () => {
 
 function startDownload(entries) {
   if (!entries.length) return;
+  if (entries.length === 1 && entries[0].kind === 'prefix') {
+    const [folder] = entries;
+    saveDownload({
+      title: name(folder) + '.zip', location: pathOf(folder),
+      selection: {id: model.profile.id, bucket: model.bucket, folder: folder.key},
+      total: 0,
+    });
+    return;
+  }
   const selection = {id: model.profile.id, bucket: model.bucket, keys: entries.map(entry => entry.key)};
   const title = entries.length === 1 ? name(entries[0]) : model.bucket + '-selection.zip';
   const location = entries.length === 1 ? pathOf(entries[0]) : entries.length + ' files · s3://' + model.bucket + '/' + model.prefix;
@@ -1314,9 +1319,14 @@ let nameRequest;
 function openNameDialog(entry) {
   if (!model.bucket || model.loading || nameDialog.open) return;
   const rename = Boolean(entry);
-  nameRequest = {rename, location: target(entry?.key ?? model.prefix), prefix: model.prefix};
-  $('name-title').textContent = rename ? 'Rename file' : 'New folder';
-  $('name-label').textContent = rename ? 'File name' : 'Folder name';
+  const folder = entry?.kind === 'prefix';
+  nameRequest = {
+    rename, route: folder ? '/api/rename-folder' : rename ? '/api/rename' : '/api/folder',
+    success: folder ? 'Folder renamed' : rename ? 'File renamed' : 'Folder created',
+    location: target(entry?.key ?? model.prefix), prefix: model.prefix,
+  };
+  $('name-title').textContent = folder ? 'Rename folder' : rename ? 'Rename file' : 'New folder';
+  $('name-label').textContent = rename && !folder ? 'File name' : 'Folder name';
   $('name-submit').textContent = rename ? 'Rename' : 'Create folder';
   objectName.value = entry ? name(entry) : '';
   nameError.hidden = true;
@@ -1342,11 +1352,11 @@ nameForm.onsubmit = async event => {
         model.prefix === request.prefix) loadItems(false, true);
   };
   try {
-    await api(request.rename ? '/api/rename' : '/api/folder', request.location, {
+    await api(request.route, request.location, {
       method: 'POST', body: JSON.stringify({name: value}),
     });
     nameDialog.close();
-    notify(request.rename ? 'File renamed' : 'Folder created');
+    notify(request.success);
     refresh();
   } catch (error) {
     nameError.textContent = error.message;
@@ -1365,29 +1375,47 @@ $('delete').onclick = () => {
 };
 
 function openDeleteDialog(entries) {
-  if (!entries.length) return;
+  const dialog = $('delete-dialog');
+  if (!entries.length || dialog.open || $('confirm-delete').disabled) return;
   if (entries.length > 100) { notify('Select up to 100 files to delete at once.'); return; }
   const count = entries.length;
-  deletion = {location: target(''), keys: entries.map(entry => entry.key)};
-  const title = count === 1 ? 'Delete file?' : 'Delete ' + count + ' files?';
-  $('delete-title').textContent = title;
-  $('delete-summary').textContent = 'This removes the selected files from S3. Recovery depends on the bucket’s versioning settings.';
+  const folder = count === 1 && entries[0].kind === 'prefix';
+  deletion = {location: target(folder ? entries[0].key : ''), keys: entries.map(entry => entry.key), folder};
+  const action = folder ? 'Delete folder' : count === 1 ? 'Delete file' : 'Delete files';
+  $('delete-title').textContent = count > 1 ? 'Delete ' + count + ' files?' : action + '?';
+  $('delete-summary').textContent = (folder ?
+    'This removes the folder and all objects in it, including subfolders.' :
+    'This removes the selected files from S3.') + ' Recovery depends on the bucket’s versioning settings.';
   $('delete-path').textContent = count === 1 ? pathOf(entries[0]) : 's3://' + model.bucket + '/' + model.prefix;
-  $('confirm-delete').textContent = count === 1 ? 'Delete file' : 'Delete files';
-  $('delete-dialog').showModal();
+  $('confirm-delete').textContent = action;
+  dialog.showModal();
 }
 
+$('delete-dialog').addEventListener('cancel', event => {
+  if ($('confirm-delete').disabled) event.preventDefault();
+});
 $('confirm-delete').onclick = async () => {
   const request = deletion;
-  $('confirm-delete').disabled = true;
+  const dialog = $('delete-dialog');
+  const controls = dialog.querySelectorAll('button');
+  controls.forEach(control => { control.disabled = true; });
   try {
-    const result = await api('/api/delete', request.location, {method: 'POST', body: JSON.stringify(request.keys)});
-    $('delete-dialog').close();
-    if (result.failed.length) notify(result.failed.length + ' could not be deleted. ' + result.failed[0].error);
-    else notify(result.deleted.length === 1 ? 'File deleted' : result.deleted.length + ' files deleted');
+    if (request.folder) {
+      const result = await api('/api/delete-folder', request.location, {method: 'POST'});
+      if (result.failed) notify(result.deleted + ' objects deleted, ' + result.failed + ' failed. ' + result.first_error);
+      else notify('Folder deleted');
+    } else {
+      const result = await api('/api/delete', request.location, {method: 'POST', body: JSON.stringify(request.keys)});
+      if (result.failed.length) notify(result.failed.length + ' could not be deleted. ' + result.failed[0].error);
+      else notify(result.deleted.length === 1 ? 'File deleted' : result.deleted.length + ' files deleted');
+    }
+  } catch (error) {
+    notify(error.message);
+  } finally {
+    dialog.close();
+    controls.forEach(control => { control.disabled = false; });
     if (model.profile?.id === request.location.id && model.bucket === request.location.bucket) loadItems(false, true);
-  } catch (error) { notify(error.message); $('delete-dialog').close(); }
-  finally { $('confirm-delete').disabled = false; }
+  }
 };
 
 $('upload').onclick = () => $('upload-input').click();

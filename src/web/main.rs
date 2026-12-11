@@ -414,10 +414,16 @@ where
         }
         (Method::GET, "/api/contents") => object::contents(app, query).await,
         (Method::PUT, "/api/upload") => object::upload(app, query, body).await,
-        (Method::POST, "/api/folder" | "/api/rename") => {
+        (Method::POST, "/api/folder" | "/api/rename" | "/api/rename-folder") => {
             let change: object::NameChange = json_body(body).await?;
-            object::edit(app, query, change, path == "/api/rename").await
+            let edit = match path {
+                "/api/rename" => object::Edit::RenameFile,
+                "/api/rename-folder" => object::Edit::RenameFolder,
+                _ => object::Edit::CreateFolder,
+            };
+            object::edit(app, query, change, edit).await
         }
+        (Method::POST, "/api/delete-folder") => object::delete_folder(app, query).await,
         (Method::POST, "/api/delete") => {
             let keys: Vec<String> = json_body(body).await?;
             object::delete(app, query, keys).await

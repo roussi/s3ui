@@ -183,7 +183,10 @@ impl Explorer {
             .take(3)
             .map(|entry| entry.name().to_owned())
             .collect();
-        let delete_label = if count == 1 {
+        let folder_delete = count == 1 && entries[0].kind == Kind::Prefix;
+        let delete_label = if folder_delete {
+            "Delete folder".into()
+        } else if count == 1 {
             "Delete file".into()
         } else {
             format!("Delete {count} files")
@@ -224,7 +227,13 @@ impl Explorer {
                         )
                         .child(div().text_size(px(17.)).child(format!("{delete_label}?"))),
                 )
-                .child(delete_details(&location, &preview, count, cx))
+                .child(delete_details(
+                    &location,
+                    &preview,
+                    count,
+                    folder_delete,
+                    cx,
+                ))
                 .footer(move |_, _, _, cx| {
                     let delete = delete.clone();
                     vec![
@@ -280,14 +289,32 @@ impl Explorer {
         let active = self.active.clone();
         let location = self.location.clone();
         let count = entries.len();
+        let folder = count == 1 && entries[0].kind == Kind::Prefix;
         self.transfer = Some(Transfer {
-            title: "Deleting files".into(),
-            detail: format!("{count} {}", if count == 1 { "file" } else { "files" }),
+            title: if folder {
+                "Deleting folder"
+            } else {
+                "Deleting files"
+            }
+            .into(),
+            detail: if folder {
+                entries[0].name().to_owned()
+            } else {
+                format!("{count} {}", if count == 1 { "file" } else { "files" })
+            },
             error: false,
             running: true,
         });
         cx.notify();
-        let job = worker(move || {
+        let job = worker(move || -> Result<_> {
+            if folder {
+                let report = client.delete_folder(&bucket, &entries[0].key)?;
+                return Ok((
+                    report.deleted,
+                    report.deleted + report.failed,
+                    report.first_error,
+                ));
+            }
             let mut completed = 0;
             let mut first_error = None;
             for entry in &entries {
@@ -298,19 +325,28 @@ impl Explorer {
                     }
                 }
             }
-            (completed, first_error)
+            Ok((completed, count, first_error))
         });
         cx.spawn(async move |entity, cx| {
-            let (completed, error) = job
+            let result = job
                 .await
-                .unwrap_or((0, Some("The operation stopped.".into())));
+                .context("The operation stopped.")
+                .and_then(|result| result);
             let _ = entity.update(cx, |this, cx| {
-                let failed = error.is_some();
-                this.report(
-                    format!("{completed} of {count} deleted"),
-                    error.unwrap_or_default(),
-                    failed,
-                );
+                match result {
+                    Ok((completed, count, error)) => {
+                        let title = if folder && error.is_none() {
+                            "Folder deleted".into()
+                        } else {
+                            format!("{completed} of {count} deleted")
+                        };
+                        let failed = error.is_some();
+                        this.report(title, error.unwrap_or_default(), failed);
+                    }
+                    Err(error) => {
+                        this.report("Could not complete deletion", error.to_string(), true)
+                    }
+                }
                 if this.active == active && this.location == location {
                     this.fetch(false, cx);
                 }
@@ -321,7 +357,7 @@ impl Explorer {
     }
 }
 
-fn delete_details(location: &str, preview: &[String], count: usize, cx: &App) -> Div {
+fn delete_details(location: &str, preview: &[String], count: usize, folder: bool, cx: &App) -> Div {
     div()
         .flex()
         .flex_col()
@@ -330,7 +366,11 @@ fn delete_details(location: &str, preview: &[String], count: usize, cx: &App) ->
             div()
                 .text_size(px(13.))
                 .text_color(paint(cx, MUTED))
-                .child("Recovery depends on the bucket’s versioning settings."),
+                .child(if folder {
+                    "This removes the folder and all objects in it, including subfolders. Recovery depends on the bucket’s versioning settings."
+                } else {
+                    "Recovery depends on the bucket’s versioning settings."
+                }),
         )
         .child(
             div()
@@ -342,7 +382,9 @@ fn delete_details(location: &str, preview: &[String], count: usize, cx: &App) ->
                 .flex_col()
                 .gap_1()
                 .child(side_label(
-                    if count == 1 {
+                    if folder {
+                        "S3 folder"
+                    } else if count == 1 {
                         "S3 object"
                     } else {
                         "S3 location"

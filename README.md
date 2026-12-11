@@ -47,7 +47,7 @@ Open **Add connection** and enter a name, region, access key, and secret. Leave 
 
 The sample bucket is available without credentials. Live connections support browsing by prefix, sorting, filtering loaded entries, list and icon views, and copying S3 paths. Upload files with the picker or drop them into the explorer. Select an object and click **Download** to save it locally. Uploads use a single PUT up to 5 GB per file and request conditional creation to protect existing keys.
 
-Use the actions on a file row to rename, download, or delete it. Use **New folder** to create a folder in the current bucket or prefix. Renaming copies the object to the new key and then removes the original. It requires permission to read and delete the source and write the destination.
+Use the actions on a file or folder row to rename, download, or delete it. Folder operations include nested objects. Folder deletion asks for confirmation before removing any objects. Use **New folder** to create a folder in the current bucket or prefix. Renaming copies the object to the new key and then removes the original. It requires permission to read and delete the source and write the destination.
 
 For multiple files, use the row checkboxes. The header checkbox selects all loaded files matching the current filter. Changing the filter clears the selection. Open **Download** to save the checked files to a local folder, or **Delete** to review and confirm removal. Batch downloads skip existing local filenames. The bottom-right **Transfers** panel shows per-file progress, queued files, and upload or download results. Collapse it while working or clear completed entries.
 

@@ -1173,7 +1173,7 @@ impl Explorer {
         });
         let highlighted = active || checked;
         let actions =
-            (entry.kind == Kind::Object && self.active.is_some() && self.location.bucket.is_some())
+            (entry.kind != Kind::Bucket && self.active.is_some() && self.location.bucket.is_some())
                 .then(|| self.object_actions(entry, cx));
         let row = div()
             .id(SharedString::from(format!(
@@ -1267,6 +1267,7 @@ impl Explorer {
     }
 
     fn object_actions(&self, entry: &Entry, cx: &Context<Self>) -> Div {
+        let folder = entry.kind == Kind::Prefix;
         let rename = entry.clone();
         let download = entry.clone();
         let delete = entry.clone();
@@ -1275,29 +1276,57 @@ impl Explorer {
             .items_center()
             .gap(px(2.))
             .child(
-                icon_button("rename-file", "file-rename", "Rename file")
-                    .disabled(self.transferring() || entry.key.ends_with('/'))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.edit_object(Some(rename.clone()), window, cx);
-                    })),
+                icon_button(
+                    "rename-file",
+                    "file-rename",
+                    if folder {
+                        "Rename folder"
+                    } else {
+                        "Rename file"
+                    },
+                )
+                .disabled(self.transferring() || (!folder && entry.key.ends_with('/')))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.edit_object(Some(rename.clone()), window, cx);
+                })),
             )
             .child(
-                icon_button("download-file", "arrow-down-to-line", "Download file")
-                    .disabled(self.deleting())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
+                icon_button(
+                    "download-file",
+                    "arrow-down-to-line",
+                    if folder {
+                        "Download folder"
+                    } else {
+                        "Download file"
+                    },
+                )
+                .disabled(self.deleting())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if folder {
+                        this.download_folder(download.clone(), cx);
+                    } else {
                         this.download_one(download.clone(), cx);
-                    })),
+                    }
+                })),
             )
             .child(
-                icon_button("delete-file", "trash", "Delete file")
-                    .text_color(paint(cx, ERROR))
-                    .disabled(self.transferring())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.confirm_delete(vec![delete.clone()], window, cx);
-                    })),
+                icon_button(
+                    "delete-file",
+                    "trash",
+                    if folder {
+                        "Delete folder"
+                    } else {
+                        "Delete file"
+                    },
+                )
+                .text_color(paint(cx, ERROR))
+                .disabled(self.transferring())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.confirm_delete(vec![delete.clone()], window, cx);
+                })),
             )
     }
 

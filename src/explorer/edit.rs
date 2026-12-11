@@ -20,23 +20,30 @@ impl Explorer {
         if window.has_active_dialog(cx) || (rename && self.transferring()) {
             return;
         }
-        let (title, placeholder, action, running, done) = if rename {
-            (
-                "Rename file",
-                "File name",
-                "Rename",
-                "Renaming file",
-                "File renamed",
-            )
-        } else {
-            (
-                "New folder",
-                "Folder name",
-                "Create folder",
-                "Creating folder",
-                "Folder created",
-            )
-        };
+        let (title, placeholder, action, running, done) =
+            match entry.as_ref().map(|entry| entry.kind) {
+                Some(Kind::Prefix) => (
+                    "Rename folder",
+                    "Folder name",
+                    "Rename",
+                    "Renaming folder",
+                    "Folder renamed",
+                ),
+                Some(_) => (
+                    "Rename file",
+                    "File name",
+                    "Rename",
+                    "Renaming file",
+                    "File renamed",
+                ),
+                None => (
+                    "New folder",
+                    "Folder name",
+                    "Create folder",
+                    "Creating folder",
+                    "Folder created",
+                ),
+            };
         let initial_name = entry
             .as_ref()
             .map(Entry::name)
@@ -74,6 +81,9 @@ impl Explorer {
                 .on_ok(move |_, _, cx| {
                     let name = input.read(cx).value();
                     let edit = match &entry {
+                        Some(entry) if entry.kind == Kind::Prefix => {
+                            ObjectEdit::rename_folder(&entry.key, &name)
+                        }
                         Some(entry) => ObjectEdit::rename(&entry.key, &name),
                         None => ObjectEdit::folder(&prefix, &name),
                     };

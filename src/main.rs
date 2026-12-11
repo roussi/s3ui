@@ -1,5 +1,6 @@
 mod explorer;
 mod preview;
+mod theme;
 use s3ui::storage;
 
 use std::borrow::Cow;
@@ -8,7 +9,7 @@ use gpui::{
     App, AppContext, Application, AssetSource, Bounds, KeyBinding, Menu, MenuItem, WindowBounds,
     WindowOptions, actions, point, px, size,
 };
-use gpui_component::{Root, Theme};
+use gpui_component::Root;
 use rust_embed::RustEmbed;
 
 const HEADER_HEIGHT: f32 = 44.;
@@ -36,7 +37,7 @@ actions!(s3ui, [Quit]);
 fn main() {
     Application::new().with_assets(Assets).run(|cx: &mut App| {
         gpui_component::init(cx);
-        Theme::change(gpui_component::ThemeMode::Light, None, cx);
+        theme::init(cx);
         explorer::init(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.bind_keys([KeyBinding::new("secondary-q", Quit, None)]);
@@ -44,10 +45,6 @@ fn main() {
             name: "S3UI".into(),
             items: vec![MenuItem::action("Quit S3UI", Quit)],
         }]);
-        let theme = Theme::global_mut(cx);
-        theme.colors.primary = gpui::rgb(0x285cce).into();
-        theme.colors.primary_foreground = gpui::rgb(0xffffff).into();
-        theme.colors.ring = gpui::rgb(0x5883de).into();
         let bounds = Bounds::centered(None, size(px(1200.), px(760.)), cx);
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {

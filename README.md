@@ -2,6 +2,8 @@
 
 A desktop and browser client for browsing and transferring files in Amazon S3 and S3-compatible storage. Both editions share the Rust S3 client. The native explorer takes cues from [Storage UI](https://storageui.dev/) and uses GPUI and [GPUI Component](https://gpui-kit.com/component/).
 
+Use the moon or sun button in the top-right toolbar to switch between light and dark mode. S3UI starts with the system appearance and saves your choice on macOS and in the current browser profile.
+
 ## Run S3UI Web with Docker
 
 ```sh
@@ -56,7 +58,7 @@ Connection settings are stored under `~/Library/Application Support/S3UI` on mac
 ## Browse and manage objects
 
 - **Go to S3 path** opens a folder from an `s3://bucket/prefix/` address. The star pins the current folder for the active connection. Pinned folders are saved locally on macOS and in the current browser profile on the web.
-- **Search bucket** matches object keys across nested prefixes. Use **Continue search** to scan more listing pages. **Filter items** still filters the current view.
+- **Filter items** narrows the current folder listing.
 - **Copy / move** accepts a file, folder, or multiple checked files and a destination prefix in the same bucket. It supports **Skip existing**, **Replace**, and **Keep both**. Folder operations include nested objects. A move removes each source after its copy succeeds and reports partial failures.
 - **Metadata and versions** shows object headers, tags, and version history when the endpoint and credentials allow it. Older versions can be downloaded directly. Delete markers appear in the history.
 - **Transfers** supports cancellation and retry, with speed and estimated time remaining while bytes are moving. Single-object downloads can automatically resume a dropped stream when the endpoint returns a matching ETag and byte range. On the web this applies when S3UI writes through the save dialog API. Browser-managed downloads follow the browser’s behavior. ZIP downloads and uploads restart when retried.

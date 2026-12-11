@@ -1,3 +1,5 @@
+use crate::theme::{paint, primary_surface};
+
 use gpui::prelude::FluentBuilder;
 use gpui_component::{
     Disableable, Sizable,
@@ -57,8 +59,8 @@ impl Explorer {
                 .occlude()
                 .rounded(px(12.))
                 .border_1()
-                .border_color(rgb(LINE))
-                .bg(rgb(CANVAS))
+                .border_color(paint(cx, LINE))
+                .bg(paint(cx, CANVAS))
                 .shadow_md()
                 .overflow_hidden()
                 .child(
@@ -78,7 +80,8 @@ impl Explorer {
                                 .child(
                                     div()
                                         .text_size(px(11.))
-                                        .text_color(rgb(
+                                        .text_color(paint(
+                                            cx,
                                             if failed > 0 && active == 0 && queued == 0 {
                                                 ERROR
                                             } else {
@@ -123,9 +126,9 @@ impl Explorer {
                         )
                         .child(
                             div()
-                                .bg(rgb(WASH))
+                                .bg(paint(cx, WASH))
                                 .border_t_1()
-                                .border_color(rgb(LINE))
+                                .border_color(paint(cx, LINE))
                                 .px_3()
                                 .h(px(46.))
                                 .flex()
@@ -133,19 +136,21 @@ impl Explorer {
                                 .justify_end()
                                 .when(active + queued + failed > 0, |footer| {
                                     footer.justify_between().child(
-                                        div().text_size(px(11.)).text_color(rgb(MUTED)).child(
-                                            if finished == 0 {
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(paint(cx, MUTED))
+                                            .child(if finished == 0 {
                                                 "No finished transfers".to_owned()
                                             } else {
                                                 format!("{finished} finished")
-                                            },
-                                        ),
+                                            }),
                                     )
                                 })
                                 .child(
                                     explorer_button(
                                         "clear-finished-transfers",
-                                        rgb(if finished == 0 { WASH } else { SELECTED }).into(),
+                                        paint(cx, if finished == 0 { WASH } else { SELECTED })
+                                            .into(),
                                         BLUE,
                                         SIDEBAR_PRESSED,
                                         0xcdddf6,
@@ -158,6 +163,7 @@ impl Explorer {
                                         "Clear finished",
                                         if finished == 0 { MUTED } else { BLUE },
                                         FontWeight::SEMIBOLD,
+                                        cx,
                                     ))
                                     .tooltip("Remove finished entries from transfer history")
                                     .disabled(finished == 0)
@@ -196,7 +202,7 @@ impl Explorer {
             .px_3()
             .py_2()
             .border_t_1()
-            .border_color(rgb(LINE))
+            .border_color(paint(cx, LINE))
             .child(
                 div()
                     .size(px(28.))
@@ -205,8 +211,8 @@ impl Explorer {
                     .items_center()
                     .justify_center()
                     .rounded(px(7.))
-                    .bg(rgb(WASH))
-                    .text_color(rgb(BLUE))
+                    .bg(paint(cx, WASH))
+                    .text_color(paint(cx, BLUE))
                     .child(icon(direction_icon, 15.)),
             )
             .child(
@@ -285,22 +291,22 @@ impl Explorer {
                             .id("transfer-path")
                             .text_size(px(11.))
                             .truncate()
-                            .text_color(rgb(MUTED))
+                            .text_color(paint(cx, MUTED))
                             .child(row.remote.clone())
                             .tooltip(move |window, cx| {
                                 Tooltip::new(remote.clone()).build(window, cx)
                             }),
                     )
-                    .child(status_detail(row, status)),
+                    .child(status_detail(row, status, cx)),
             )
     }
 }
 
-fn status_detail(row: &TransferRow, status: FileStatus) -> AnyElement {
+fn status_detail(row: &TransferRow, status: FileStatus, cx: &App) -> AnyElement {
     if row.cancel.requested() && !status.finished() {
         return div()
             .text_size(px(11.))
-            .text_color(rgb(MUTED))
+            .text_color(paint(cx, MUTED))
             .child("Canceling…")
             .into_any_element();
     }
@@ -309,7 +315,7 @@ fn status_detail(row: &TransferRow, status: FileStatus) -> AnyElement {
         FileStatus::Queued => ("Queued".to_owned(), MUTED, None),
         FileStatus::Connecting => ("Connecting…".to_owned(), MUTED, None),
         FileStatus::Moving(TransferUpdate::Preparing { bytes, total }) => {
-            return progress_bar("Preparing upload".into(), bytes, total).into_any_element();
+            return progress_bar("Preparing upload".into(), bytes, total, cx).into_any_element();
         }
         FileStatus::Moving(TransferUpdate::Streaming {
             bytes: moved,
@@ -328,7 +334,7 @@ fn status_detail(row: &TransferRow, status: FileStatus) -> AnyElement {
                 }
                 label
             };
-            return progress_bar(label, moved, total).into_any_element();
+            return progress_bar(label, moved, total, cx).into_any_element();
         }
         FileStatus::Moving(TransferUpdate::Streaming {
             bytes: moved,
@@ -355,7 +361,7 @@ fn status_detail(row: &TransferRow, status: FileStatus) -> AnyElement {
                 .items_center()
                 .gap_1()
                 .text_size(px(11.))
-                .text_color(rgb(ERROR))
+                .text_color(paint(cx, ERROR))
                 .child(icon("circle-alert", 12.))
                 .child(div().min_w_0().truncate().child(error.clone()))
                 .tooltip(move |window, cx| Tooltip::new(error.clone()).build(window, cx))
@@ -367,7 +373,7 @@ fn status_detail(row: &TransferRow, status: FileStatus) -> AnyElement {
         .items_center()
         .gap_1()
         .text_size(px(11.))
-        .text_color(rgb(color))
+        .text_color(paint(cx, color))
         .when_some(glyph, |d, glyph| d.child(icon(glyph, 12.)))
         .child(label)
         .into_any_element()
@@ -393,7 +399,7 @@ fn time_left(seconds: u64) -> String {
     }
 }
 
-fn progress_bar(label: String, moved: u64, total: u64) -> Div {
+fn progress_bar(label: String, moved: u64, total: u64, cx: &App) -> Div {
     let fraction = if total == 0 {
         1.
     } else {
@@ -409,7 +415,7 @@ fn progress_bar(label: String, moved: u64, total: u64) -> Div {
                 .justify_between()
                 .gap_2()
                 .text_size(px(11.))
-                .text_color(rgb(MUTED))
+                .text_color(paint(cx, MUTED))
                 .child(label)
                 .child(format!("{:.0}%", fraction * 100.)),
         )
@@ -418,14 +424,14 @@ fn progress_bar(label: String, moved: u64, total: u64) -> Div {
                 .w_full()
                 .h(px(4.))
                 .rounded_full()
-                .bg(rgb(LINE))
+                .bg(paint(cx, LINE))
                 .overflow_hidden()
                 .child(
                     div()
                         .h_full()
                         .w(relative(fraction))
                         .rounded_full()
-                        .bg(rgb(BLUE)),
+                        .bg(primary_surface(cx)),
                 ),
         )
 }

@@ -1,3 +1,5 @@
+use crate::theme::paint;
+
 use gpui_component::{Sizable, input::Input};
 
 use super::*;
@@ -163,22 +165,23 @@ impl Preview {
             .gap_2()
             .px_3()
             .py_2()
-            .bg(rgb(CANVAS))
+            .bg(paint(cx, CANVAS))
             .border_b_1()
-            .border_color(rgb(LINE))
+            .border_color(paint(cx, LINE))
             .child(
                 div().w(px(265.)).min_w_0().child(
-                    Input::new(&self.find_input)
-                        .small()
-                        .cleanable(true)
-                        .prefix(div().text_color(rgb(MUTED)).child(icon("search", 14.))),
+                    Input::new(&self.find_input).small().cleanable(true).prefix(
+                        div()
+                            .text_color(paint(cx, MUTED))
+                            .child(icon("search", 14.)),
+                    ),
                 ),
             )
             .child(
                 div()
                     .text_size(px(12.))
                     .min_w(px(66.))
-                    .text_color(rgb(MUTED))
+                    .text_color(paint(cx, MUTED))
                     .child(status),
             )
             .child(

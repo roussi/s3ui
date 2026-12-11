@@ -1,3 +1,5 @@
+use crate::theme::{paint, primary_surface};
+
 mod find;
 mod grid;
 
@@ -77,7 +79,7 @@ impl Explorer {
         let explorer = cx.weak_entity();
         let preview = cx.new(|cx| Preview::new(entry, target, explorer, window, cx));
         let focus = preview.read(cx).focus.clone();
-        window.open_dialog(cx, move |dialog, window, _| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let viewport = window.viewport_size();
             let cleanup = preview.downgrade();
             dialog
@@ -85,8 +87,8 @@ impl Explorer {
                 .margin_top((viewport.height * 0.025).clamp(px(8.), px(24.)))
                 .p_0()
                 .gap_0()
-                .bg(rgb(CANVAS))
-                .border_color(rgb(LINE))
+                .bg(paint(cx, CANVAS))
+                .border_color(paint(cx, LINE))
                 .rounded(px(12.))
                 .overflow_hidden()
                 .close_button(false)
@@ -285,7 +287,12 @@ impl Preview {
             } else {
                 "download-from-preview"
             },
-            rgb(if primary { BLUE } else { SELECTED }).into(),
+            if primary {
+                primary_surface(cx)
+            } else {
+                paint(cx, SELECTED)
+            }
+            .into(),
             text,
             if primary { 0x204fb7 } else { SIDEBAR_PRESSED },
             if primary { 0x19439e } else { 0xcdddf6 },
@@ -298,6 +305,7 @@ impl Preview {
             if primary { "Download file" } else { "Download" },
             text,
             FontWeight::SEMIBOLD,
+            cx,
         ))
         .on_click(cx.listener(|this, _, window, cx| this.download(window, cx)))
     }
@@ -310,9 +318,9 @@ impl Preview {
             .items_center()
             .justify_between()
             .gap_2()
-            .bg(rgb(CANVAS))
+            .bg(paint(cx, CANVAS))
             .border_b_1()
-            .border_color(rgb(LINE))
+            .border_color(paint(cx, LINE))
             .child(
                 div()
                     .flex()
@@ -383,8 +391,8 @@ impl Preview {
                 div()
                     .size(px(52.))
                     .rounded(px(12.))
-                    .bg(rgb(SELECTED))
-                    .text_color(rgb(BLUE))
+                    .bg(paint(cx, SELECTED))
+                    .text_color(paint(cx, BLUE))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -402,7 +410,7 @@ impl Preview {
                     .mt_2()
                     .max_w(px(360.))
                     .text_center()
-                    .text_color(rgb(MUTED))
+                    .text_color(paint(cx, MUTED))
                     .child(detail.to_owned()),
             )
             .when(self.target.is_some(), |view| {
@@ -417,7 +425,7 @@ impl Render for Preview {
         let height = (viewport.height * 0.86).min(px(900.));
         let width = (viewport.width - px(36.)).clamp(px(1.), px(1000.));
         let content = match &self.state {
-            State::Loading => loading("Loading file preview…").into_any_element(),
+            State::Loading => loading("Loading file preview…", cx).into_any_element(),
             State::Unavailable(detail) => self.unavailable(detail, cx).into_any_element(),
             State::Image(picture) => {
                 let natural_width = px(picture.width as f32);
@@ -460,11 +468,11 @@ impl Render for Preview {
                             div()
                                 .px_4()
                                 .py_2()
-                                .bg(rgb(CANVAS))
+                                .bg(paint(cx, CANVAS))
                                 .border_b_1()
-                                .border_color(rgb(LINE))
+                                .border_color(paint(cx, LINE))
                                 .text_size(px(12.))
-                                .text_color(rgb(MUTED))
+                                .text_color(paint(cx, MUTED))
                                 .child(note),
                         )
                     })
@@ -473,21 +481,24 @@ impl Render for Preview {
                         let selected = self.find.selected();
                         let matches = self.find.matches();
                         let extracted = *extracted;
-                        list(scroll.clone(), move |index, _, _| {
+                        list(scroll.clone(), move |index, _, cx| {
                             div()
                                 .px_4()
                                 .w_full()
-                                .bg(rgb(CANVAS))
+                                .bg(paint(cx, CANVAS))
                                 .text_size(px(13.))
                                 .min_h(px(21.))
                                 .line_height(px(21.))
                                 .when(!extracted, |line| line.font_family("Menlo"))
                                 .when(matches.binary_search(&(index, 0)).is_ok(), |line| {
-                                    line.bg(rgb(if selected == Some((index, 0)) {
-                                        0xf8df9b
-                                    } else {
-                                        0xffefbf
-                                    }))
+                                    line.bg(paint(
+                                        cx,
+                                        if selected == Some((index, 0)) {
+                                            0xf8df9b
+                                        } else {
+                                            0xffefbf
+                                        },
+                                    ))
                                 })
                                 .child(lines[index].clone())
                                 .into_any_element()
@@ -525,7 +536,7 @@ impl Render for Preview {
                                             .w(page_width)
                                             .h(page_height)
                                             .flex_shrink_0()
-                                            .bg(rgb(CANVAS))
+                                            .bg(paint(cx, CANVAS))
                                             .shadow_sm()
                                             .child(
                                                 img(picture.image.clone())
@@ -538,7 +549,7 @@ impl Render for Preview {
                     }
                     None => match &pdf.page_error {
                         Some(detail) => self.unavailable(detail, cx).into_any_element(),
-                        None => loading("Rendering page…").into_any_element(),
+                        None => loading("Rendering page…", cx).into_any_element(),
                     },
                 }))
                 .into_any_element(),
@@ -558,8 +569,8 @@ impl Render for Preview {
             .h(height)
             .flex()
             .flex_col()
-            .bg(rgb(WASH))
-            .text_color(rgb(TEXT))
+            .bg(paint(cx, WASH))
+            .text_color(paint(cx, TEXT))
             .child(
                 div()
                     .h(HEADER_HEIGHT)
@@ -570,15 +581,15 @@ impl Render for Preview {
                     .justify_between()
                     .gap_3()
                     .border_b_1()
-                    .border_color(rgb(LINE))
-                    .bg(rgb(CANVAS))
+                    .border_color(paint(cx, LINE))
+                    .bg(paint(cx, CANVAS))
                     .child(
                         div()
                             .min_w_0()
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(div().text_color(rgb(MUTED)).child(icon("file", 17.)))
+                            .child(div().text_color(paint(cx, MUTED)).child(icon("file", 17.)))
                             .child(
                                 div()
                                     .min_w_0()
@@ -591,7 +602,7 @@ impl Render for Preview {
                                     div()
                                         .flex_shrink_0()
                                         .text_size(px(11.))
-                                        .text_color(rgb(MUTED))
+                                        .text_color(paint(cx, MUTED))
                                         .child(bytes(self.entry.size)),
                                 )
                             }),
@@ -617,14 +628,14 @@ impl Render for Preview {
     }
 }
 
-fn loading(message: &'static str) -> Div {
+fn loading(message: &'static str, cx: &App) -> Div {
     div()
         .size_full()
         .flex()
         .items_center()
         .justify_center()
         .gap_2()
-        .text_color(rgb(MUTED))
+        .text_color(paint(cx, MUTED))
         .child(Spinner::new())
         .child(message)
 }

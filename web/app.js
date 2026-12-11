@@ -45,6 +45,30 @@ for (const node of document.querySelectorAll('[data-close]')) {
   node.addEventListener('click', () => node.closest('dialog').close());
 }
 
+const systemTheme = matchMedia('(prefers-color-scheme: dark)');
+const themeToggle = $('theme-toggle');
+let themePreference;
+try {
+  const savedTheme = localStorage.getItem('s3ui-theme');
+  if (savedTheme === 'light' || savedTheme === 'dark') themePreference = savedTheme;
+} catch { /* The system setting is available if browser storage is restricted. */ }
+
+function applyTheme() {
+  const dark = themePreference ? themePreference === 'dark' : systemTheme.matches;
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  themeToggle.replaceChildren(icon(dark ? 'sun' : 'moon'));
+  themeToggle.setAttribute('aria-pressed', String(dark));
+  themeToggle.title = dark ? 'Switch to light mode' : 'Switch to dark mode';
+}
+
+themeToggle.onclick = () => {
+  themePreference = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  try { localStorage.setItem('s3ui-theme', themePreference); } catch {}
+  applyTheme();
+};
+systemTheme.addEventListener('change', applyTheme);
+applyTheme();
+
 function url(path, query) {
   const params = new URLSearchParams(Object.entries(query ?? {}).filter(([, value]) => value != null && value !== ''));
   return path + (params.size ? '?' + params.toString() : '');
@@ -62,6 +86,12 @@ async function api(path, query, options) {
 
 const workspaceDialog = $('workspace-dialog');
 const workspaceContent = $('workspace-content');
+const breadcrumbs = $('breadcrumbs');
+function showCurrentCrumb() {
+  breadcrumbs.scrollLeft = breadcrumbs.scrollWidth;
+}
+new ResizeObserver(showCurrentCrumb).observe(breadcrumbs);
+
 let folderPins = [];
 try {
   const saved = JSON.parse(localStorage.getItem('s3ui-folder-pins') || '[]');
@@ -216,74 +246,6 @@ $('go-path').onclick = () => {
   showWorkspaceDialog('Go to S3 path', form);
   input.focus();
   input.select();
-};
-
-$('bucket-search').onclick = () => {
-  const scope = target('');
-  const container = element('div', 'workspace-form');
-  const form = element('form', 'workspace-form');
-  const input = element('input');
-  input.type = 'search';
-  input.required = true;
-  input.placeholder = 'File name or key';
-  const status = dialogStatus();
-  const results = element('ul', 'workspace-results');
-  let cursor, term, controller, pages;
-  let active = false;
-  const stop = button('Stop', 'button outline', () => controller?.abort());
-  const more = button('Continue search', 'button secondary', () => scan());
-  const submit = formAction('Search bucket');
-  function updateControls() {
-    stop.hidden = !active;
-    more.hidden = active || !cursor;
-    submit.disabled = active;
-  }
-  async function scan() {
-    active = true;
-    updateControls();
-    controller = new AbortController();
-    const signal = controller.signal;
-    let count = 0;
-    try {
-      do {
-        status.textContent = `Scanning ${scope.bucket} · ${pages} ${pages === 1 ? 'page' : 'pages'} checked`;
-        const page = await api('/api/search', {...scope, term, cursor}, {signal});
-        cursor = page.next;
-        pages++;
-        count++;
-        for (const entry of page.entries) {
-          const row = element('li');
-          const open = button(entry.key, 'button search-result', () => {
-            const prefix = entry.key.slice(0, entry.key.lastIndexOf('/') + 1);
-            workspaceDialog.close();
-            navigate(scope.bucket, prefix);
-          }, 'file');
-          open.title = entry.key;
-          row.append(open);
-          results.append(row);
-        }
-      } while (cursor && count < 8);
-      const matched = results.childElementCount;
-      status.textContent = `${matched} ${matched === 1 ? 'match' : 'matches'} · ${pages} ${pages === 1 ? 'page' : 'pages'} checked${cursor ? '' : ' · Search complete'}`;
-    } catch (error) {
-      status.textContent = signal.aborted ? 'Search stopped.' : error.message;
-    } finally { active = false; updateControls(); }
-  }
-  form.onsubmit = event => {
-    event.preventDefault();
-    term = input.value.trim();
-    if (!term) return;
-    cursor = null;
-    pages = 0;
-    results.replaceChildren();
-    scan();
-  };
-  updateControls();
-  form.append(dialogField('Search all folders in ' + scope.bucket, input), submit);
-  container.append(form, status, results, stop, more);
-  showWorkspaceDialog('Search bucket', container);
-  workspaceDialog.addEventListener('close', () => controller?.abort(), {once: true});
-  input.focus();
 };
 
 $('relocate-selection').onclick = () => relocateEntries(checkedEntries());
@@ -495,7 +457,6 @@ function renderLocation() {
   $('up').disabled = !model.bucket || (!model.prefix && Boolean(model.profile?.bucket)) || model.loading;
   $('refresh').disabled = !active || model.loading;
   $('go-path').disabled = !active;
-  $('bucket-search').hidden = !model.bucket;
   $('pin-folder').hidden = !model.bucket;
   const pinned = folderPins.some(isCurrentPin);
   updatePinSelection();
@@ -505,7 +466,7 @@ function renderLocation() {
   $('pin-folder').title = pinned ? 'Unpin folder' : 'Pin folder';
   $('location').textContent = active ? headingName() : '';
   $('endpoint-status').hidden = !active;
-  const crumbs = $('breadcrumbs');
+  const crumbs = breadcrumbs;
   crumbs.replaceChildren();
   if (!active) return;
 
@@ -521,7 +482,7 @@ function renderLocation() {
     crumbs.append(icon('chevron-right'), button(segment || '/', 'crumb', () => navigate(model.bucket, current)));
   }
   crumbs.lastElementChild?.setAttribute('aria-current', 'location');
-  crumbs.scrollLeft = crumbs.scrollWidth;
+  showCurrentCrumb();
 }
 
 function emptyState(glyph, title, detail, action) {

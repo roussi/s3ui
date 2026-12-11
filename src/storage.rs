@@ -929,6 +929,35 @@ fn profile_path() -> Option<PathBuf> {
     None
 }
 
+#[cfg(feature = "desktop")]
+pub fn load_dark_mode() -> Result<Option<bool>> {
+    let Some(path) = profile_path() else {
+        return Ok(None);
+    };
+    match fs::read(path.with_file_name("appearance.json")) {
+        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(feature = "desktop")]
+pub fn save_dark_mode(dark: bool) -> Result<()> {
+    let Some(path) = profile_path() else {
+        return Ok(());
+    };
+    let folder = path
+        .parent()
+        .context("Could not locate the settings folder.")?;
+    fs::create_dir_all(folder)?;
+    let mut file = tempfile::NamedTempFile::new_in(folder)?;
+    serde_json::to_writer(&mut file, &dark)?;
+    file.flush()?;
+    file.persist(path.with_file_name("appearance.json"))
+        .context("Could not save appearance settings.")?;
+    Ok(())
+}
+
 pub fn load_connections() -> Result<Vec<Connection>> {
     let Some(path) = profile_path() else {
         return Ok(Vec::new());

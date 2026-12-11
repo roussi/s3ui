@@ -1,3 +1,5 @@
+use crate::theme::paint;
+
 use gpui_component::{
     Sizable,
     table::{Column, Table, TableDelegate, TableState},
@@ -77,7 +79,7 @@ impl Grid {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .bg(rgb(CANVAS))
+                    .bg(paint(cx, CANVAS))
                     .child(Table::new(&self.table).small().bordered(false).stripe(true)),
             )
             .child(
@@ -89,9 +91,9 @@ impl Grid {
                     .gap_3()
                     .h(px(36.))
                     .px_3()
-                    .bg(rgb(CANVAS))
+                    .bg(paint(cx, CANVAS))
                     .border_t_1()
-                    .border_color(rgb(LINE))
+                    .border_color(paint(cx, LINE))
                     .child(
                         div()
                             .id("preview-sheets")
@@ -108,7 +110,8 @@ impl Grid {
                                         let text = if active { BLUE } else { MUTED };
                                         explorer_button(
                                             ("preview-sheet", index),
-                                            rgb(if active { SELECTED } else { CANVAS }).into(),
+                                            paint(cx, if active { SELECTED } else { CANVAS })
+                                                .into(),
                                             text,
                                             SELECTED,
                                             SIDEBAR_PRESSED,
@@ -147,7 +150,7 @@ impl Grid {
                         div()
                             .text_size(px(11.))
                             .flex_shrink_0()
-                            .text_color(rgb(MUTED))
+                            .text_color(paint(cx, MUTED))
                             .child(if self.more_sheets {
                                 format!("{summary} · Limited worksheets")
                             } else {
@@ -194,13 +197,13 @@ impl Cells {
         }
     }
 
-    fn highlight(&self, cell: Div, position: Hit) -> Div {
+    fn highlight(&self, cell: Div, position: Hit, cx: &App) -> Div {
         if self.selected == Some(position) {
-            cell.bg(rgb(0xf8df9b))
-                .text_color(rgb(TEXT))
+            cell.bg(paint(cx, 0xf8df9b))
+                .text_color(paint(cx, TEXT))
                 .font_weight(FontWeight::SEMIBOLD)
         } else if self.results.binary_search(&position).is_ok() {
-            cell.bg(rgb(0xffefbf)).text_color(rgb(TEXT))
+            cell.bg(paint(cx, 0xffefbf)).text_color(paint(cx, TEXT))
         } else {
             cell
         }
@@ -223,14 +226,14 @@ impl TableDelegate for Cells {
     fn render_empty(
         &mut self,
         _: &mut Window,
-        _: &mut Context<TableState<Self>>,
+        cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         div()
             .size_full()
             .flex()
             .items_center()
             .justify_center()
-            .text_color(rgb(MUTED))
+            .text_color(paint(cx, MUTED))
             .child("No rows to display")
     }
 
@@ -238,17 +241,17 @@ impl TableDelegate for Cells {
         &mut self,
         column: usize,
         _: &mut Window,
-        _: &mut Context<TableState<Self>>,
+        cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let name = self.columns[column].name.clone();
         let label = div()
             .truncate()
             .text_size(px(12.))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(MUTED));
+            .text_color(paint(cx, MUTED));
         label
             .when_some(column.checked_sub(1), |label, index| {
-                self.highlight(label, (0, index))
+                self.highlight(label, (0, index), cx)
             })
             .id(("preview-column-name", column))
             .child(name.clone())
@@ -260,12 +263,12 @@ impl TableDelegate for Cells {
         row: usize,
         column: usize,
         _: &mut Window,
-        _: &mut Context<TableState<Self>>,
+        cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let cell = div().text_size(px(12.)).truncate();
         if column == 0 {
             return cell
-                .text_color(rgb(MUTED))
+                .text_color(paint(cx, MUTED))
                 .child((row + 1).to_string())
                 .into_any_element();
         }
@@ -275,7 +278,7 @@ impl TableDelegate for Cells {
             .cloned()
             .map(SharedString::new)
             .unwrap_or_default();
-        self.highlight(cell, position)
+        self.highlight(cell, position, cx)
             .id(("preview-cell", column))
             .child(value.clone())
             .when(!value.is_empty(), |cell| {

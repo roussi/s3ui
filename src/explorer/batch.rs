@@ -1,3 +1,5 @@
+use crate::theme::{danger_surface, paint};
+
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
@@ -128,7 +130,7 @@ impl Explorer {
                 }
             });
         });
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             let delete = delete.clone();
             let delete_label = delete_label.clone();
             dialog
@@ -147,38 +149,38 @@ impl Explorer {
                                 .items_center()
                                 .justify_center()
                                 .rounded(px(8.))
-                                .bg(rgb(0xfcecef))
-                                .text_color(rgb(ERROR))
+                                .bg(paint(cx, 0xfcecef))
+                                .text_color(paint(cx, ERROR))
                                 .child(icon("trash", 17.)),
                         )
                         .child(div().text_size(px(17.)).child(format!("{delete_label}?"))),
                 )
-                .child(delete_details(&location, &preview, count))
+                .child(delete_details(&location, &preview, count, cx))
                 .footer(move |_, _, _, cx| {
                     let delete = delete.clone();
                     vec![
                         explorer_button(
                             "cancel-delete-files",
-                            rgb(CANVAS).into(),
+                            paint(cx, CANVAS).into(),
                             TEXT,
                             SIDEBAR_HOVER,
                             SIDEBAR_PRESSED,
                             cx,
                         )
-                        .border_color(rgb(LINE))
+                        .border_color(paint(cx, LINE))
                         .h(px(34.))
                         .px_3()
                         .child(
                             div()
                                 .text_size(px(13.))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(TEXT))
+                                .text_color(paint(cx, TEXT))
                                 .child("Cancel"),
                         )
                         .on_click(|_, window, cx| window.close_dialog(cx)),
                         explorer_button(
                             "confirm-delete-files",
-                            rgb(ERROR).into(),
+                            danger_surface(cx).into(),
                             CANVAS,
                             0x8e2638,
                             0x791b2b,
@@ -191,6 +193,7 @@ impl Explorer {
                             delete_label.clone(),
                             CANVAS,
                             FontWeight::SEMIBOLD,
+                            cx,
                         ))
                         .on_click(move |event, window, cx| delete(event, window, cx)),
                     ]
@@ -249,7 +252,7 @@ impl Explorer {
     }
 }
 
-fn delete_details(location: &str, preview: &[String], count: usize) -> Div {
+fn delete_details(location: &str, preview: &[String], count: usize, cx: &App) -> Div {
     div()
         .flex()
         .flex_col()
@@ -257,23 +260,26 @@ fn delete_details(location: &str, preview: &[String], count: usize) -> Div {
         .child(
             div()
                 .text_size(px(13.))
-                .text_color(rgb(MUTED))
+                .text_color(paint(cx, MUTED))
                 .child("Recovery depends on the bucket’s versioning settings."),
         )
         .child(
             div()
                 .rounded(px(8.))
-                .bg(rgb(WASH))
+                .bg(paint(cx, WASH))
                 .px_3()
                 .py_2()
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(side_label(if count == 1 {
-                    "S3 object"
-                } else {
-                    "S3 location"
-                }))
+                .child(side_label(
+                    if count == 1 {
+                        "S3 object"
+                    } else {
+                        "S3 location"
+                    },
+                    cx,
+                ))
                 .child(
                     div()
                         .min_w_0()
@@ -285,7 +291,7 @@ fn delete_details(location: &str, preview: &[String], count: usize) -> Div {
                     details.child(
                         div()
                             .border_t_1()
-                            .border_color(rgb(LINE))
+                            .border_color(paint(cx, LINE))
                             .mt_1()
                             .pt_2()
                             .flex()
@@ -299,7 +305,7 @@ fn delete_details(location: &str, preview: &[String], count: usize) -> Div {
                                     .items_center()
                                     .gap_2()
                                     .text_size(px(12.))
-                                    .child(icon("file", 13.).text_color(rgb(MUTED)))
+                                    .child(icon("file", 13.).text_color(paint(cx, MUTED)))
                                     .child(div().min_w_0().truncate().child(name.clone()))
                                     .tooltip(move |window, cx| {
                                         gpui_component::tooltip::Tooltip::new(label.clone())
@@ -310,7 +316,7 @@ fn delete_details(location: &str, preview: &[String], count: usize) -> Div {
                                 list.child(
                                     div()
                                         .text_size(px(11.))
-                                        .text_color(rgb(MUTED))
+                                        .text_color(paint(cx, MUTED))
                                         .child(format!("+ {} more", count - preview.len())),
                                 )
                             }),

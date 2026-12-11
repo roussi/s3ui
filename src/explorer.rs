@@ -163,8 +163,6 @@ pub struct Explorer {
     clients: HashMap<String, Arc<S3>>,
     active: Option<String>,
     pins: Vec<storage::PinnedFolder>,
-    bucket_search: Option<String>,
-    search_pages: usize,
     location: Location,
     history: Vec<Location>,
     entries: Vec<Entry>,
@@ -184,6 +182,7 @@ pub struct Explorer {
     sort: Sort,
     ascending: bool,
     scroll: ScrollHandle,
+    breadcrumb_scroll: ScrollHandle,
     transfer: Option<Transfer>,
     file_transfers: TransferQueue,
     copied_path: Option<(String, Task<()>)>,
@@ -215,8 +214,6 @@ impl Explorer {
             _subscription: subscription,
             active: None,
             pins,
-            bucket_search: None,
-            search_pages: 0,
             clients: HashMap::new(),
             connections,
             location: demo_root(),
@@ -238,6 +235,7 @@ impl Explorer {
             sort: Sort::Name,
             ascending: true,
             scroll: ScrollHandle::new(),
+            breadcrumb_scroll: ScrollHandle::new(),
             transfer: None,
             file_transfers: TransferQueue::default(),
             copied_path: None,
@@ -267,7 +265,6 @@ impl Explorer {
             demo_root()
         };
         self.active = id;
-        self.bucket_search = None;
         self.form = None;
         self.history.clear();
         self.reset_view(window, cx);
@@ -281,25 +278,27 @@ impl Explorer {
             .update(cx, |search, cx| search.set_value("", window, cx));
         self.focus.focus(window);
         self.scroll.set_offset(Point::default());
+        self.breadcrumb_scroll.set_offset(Point::default());
+        if self.location.bucket.is_some() {
+            let prefix = &self.location.prefix;
+            let prefix_segments = prefix.bytes().filter(|byte| *byte == b'/').count()
+                + usize::from(!prefix.is_empty() && !prefix.ends_with('/'));
+            let parent_segments = usize::from(self.can_list_buckets()) + prefix_segments;
+            // Each parent is followed by a separator before the current folder.
+            self.breadcrumb_scroll.scroll_to_item(parent_segments * 2);
+        }
     }
 
     fn navigate(&mut self, location: Location, window: &mut Window, cx: &mut Context<Self>) {
-        if location != self.location || self.bucket_search.is_some() {
-            if location != self.location {
-                self.history
-                    .push(std::mem::replace(&mut self.location, location));
-            }
-            self.bucket_search = None;
+        if location != self.location {
+            self.history
+                .push(std::mem::replace(&mut self.location, location));
             self.reset_view(window, cx);
             self.fetch(false, cx);
         }
     }
 
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.bucket_search.is_some() {
-            self.leave_search(window, cx);
-            return;
-        }
         if let Some(location) = self.history.pop() {
             self.location = location;
             self.reset_view(window, cx);
@@ -316,7 +315,6 @@ impl Explorer {
         self.error = None;
         let cursor = append.then(|| self.next.clone()).flatten();
         if !append {
-            self.search_pages = 0;
             self.checked_files.clear();
             self.entries.clear();
             self.next = None;
@@ -331,7 +329,6 @@ impl Explorer {
             return;
         };
         let client = self.clients.get(&id).cloned();
-        let bucket_search = self.bucket_search.clone();
         let location = self.location.clone();
         self.loading = true;
         cx.notify();
@@ -343,16 +340,11 @@ impl Explorer {
                     Arc::new(S3::new(connection, credentials)?)
                 }
             };
-            let page = match (bucket_search, location.bucket.as_deref()) {
-                (Some(term), Some(bucket)) => {
-                    client.search_page(bucket, "", &term, cursor.as_deref())?
-                }
-                _ => client.list(
-                    location.bucket.as_deref(),
-                    &location.prefix,
-                    cursor.as_deref(),
-                )?,
-            };
+            let page = client.list(
+                location.bucket.as_deref(),
+                &location.prefix,
+                cursor.as_deref(),
+            )?;
             Ok((client, page))
         });
         cx.spawn(async move |entity, cx| {
@@ -366,9 +358,6 @@ impl Explorer {
                 this.loading = false;
                 match result {
                     Ok((client, page)) => {
-                        if this.bucket_search.is_some() {
-                            this.search_pages += 1;
-                        }
                         if let Some(id) = &this.active {
                             this.clients.insert(id.clone(), client);
                         }

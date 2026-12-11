@@ -37,17 +37,19 @@
         </div>
         <button id="go-path" class="button toolbar-action" type="button" title="Go to S3 path"><span data-icon="go-to-search"></span>Go to path</button>
         <span class="toolbar-divider" aria-hidden="true"></span>
-        <button id="pin-folder" class="icon-button" aria-label="Pin folder" title="Pin folder" hidden><span data-icon="star"></span></button>
-        <nav id="breadcrumbs" class="breadcrumbs" aria-label="Location"></nav>
+        <div class="location-path">
+          <nav id="breadcrumbs" class="breadcrumbs" aria-label="Location"></nav>
+          <button id="pin-folder" class="icon-button" aria-label="Pin folder" title="Pin folder" hidden><span data-icon="star"></span></button>
+        </div>
         <div class="toolbar-search">
           <label class="search"><span data-icon="search"></span><input id="filter" type="search" aria-label="Filter items" placeholder="Filter items" disabled></label>
-          <button id="bucket-search" class="button toolbar-action outline" type="button" title="Search all folders in this bucket" hidden>Search bucket</button>
         </div>
         <div class="view-mode" role="group" aria-label="View mode">
           <button id="list-view" class="icon-button selected" aria-pressed="true" aria-label="List view" title="List view"><span data-icon="list"></span></button>
           <button id="grid-view" class="icon-button" aria-pressed="false" aria-label="Icon view" title="Icon view"><span data-icon="layout-grid"></span></button>
         </div>
         <button id="inspect" class="icon-button selected" aria-label="Toggle details" title="Toggle details" aria-pressed="true"><span data-icon="panel-right"></span></button>
+        <button id="theme-toggle" class="icon-button" type="button" aria-label="Dark mode" aria-pressed="false" title="Switch to dark mode"><span data-icon="moon"></span></button>
       </header>
       <div class="main-body">
         <section class="listing" aria-label="Objects">

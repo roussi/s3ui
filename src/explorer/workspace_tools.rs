@@ -1,3 +1,5 @@
+use crate::theme::paint;
+
 use gpui_component::{
     Selectable, Sizable, WindowExt, button::Button, dialog::DialogButtonProps, input::Input,
 };
@@ -111,34 +113,6 @@ impl Explorer {
                 Ok(())
             },
         );
-    }
-
-    pub(super) fn search_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let entity = cx.weak_entity();
-        text_dialog(
-            "Search bucket",
-            ("File name or key", "Search all folders"),
-            self.bucket_search.clone().unwrap_or_default(),
-            "Search",
-            window,
-            cx,
-            move |value, window, cx| {
-                let term = value.trim().to_owned();
-                anyhow::ensure!(!term.is_empty(), "Enter a search term.");
-                let _ = entity.update(cx, |this, cx| {
-                    this.reset_view(window, cx);
-                    this.bucket_search = Some(term);
-                    this.fetch(false, cx);
-                });
-                Ok(())
-            },
-        );
-    }
-
-    pub(super) fn leave_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.bucket_search = None;
-        self.reset_view(window, cx);
-        self.fetch(false, cx);
     }
 
     pub(super) fn relocate_dialog(
@@ -263,7 +237,7 @@ impl Explorer {
                         )
                         .child(
                             div()
-                                .text_color(rgb(view::ERROR))
+                                .text_color(paint(cx, view::ERROR))
                                 .child(error.read(cx).clone()),
                         ),
                 )
@@ -592,7 +566,7 @@ fn text_dialog(
                     .child(Input::new(&field))
                     .child(
                         div()
-                            .text_color(rgb(view::ERROR))
+                            .text_color(paint(cx, view::ERROR))
                             .child(error.read(cx).clone()),
                     ),
             )

@@ -1,3 +1,5 @@
+use crate::theme::paint;
+
 use gpui_component::{WindowExt, dialog::DialogButtonProps, input::Input};
 
 use super::{view::ERROR, *};
@@ -66,7 +68,7 @@ impl Explorer {
                     div()
                         .mt_2()
                         .text_size(px(13.))
-                        .text_color(rgb(ERROR))
+                        .text_color(paint(cx, ERROR))
                         .child(message.clone())
                 }))
                 .on_ok(move |_, _, cx| {

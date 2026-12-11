@@ -1,3 +1,5 @@
+use crate::theme::{self, danger_surface, paint, primary_surface};
+
 use gpui_component::{
     Disableable, Icon, Root, Sizable, WindowExt,
     button::{Button, ButtonCustomVariant, ButtonVariants},
@@ -11,20 +13,11 @@ use crate::HEADER_HEIGHT;
 
 use super::*;
 
-pub(super) const TEXT: u32 = 0x18263b;
-pub(super) const MUTED: u32 = 0x596a81;
-pub(super) const LINE: u32 = 0xe0e7f0;
-const SIDE: u32 = 0xf3f6fa;
-pub(super) const CANVAS: u32 = 0xffffff;
-pub(super) const WASH: u32 = 0xf8fafd;
-pub(super) const BLUE: u32 = 0x285cce;
-pub(super) const SELECTED: u32 = 0xe8f0ff;
-pub(super) const ERROR: u32 = 0xa33445;
-pub(super) const SIDEBAR_HOVER: u32 = 0xe9eff7;
-pub(super) const SIDEBAR_PRESSED: u32 = 0xdce7f5;
-const DISABLED_TEXT: u32 = 0x65758b;
-const BLUE_HOVER: u32 = 0x204fb7;
-const BLUE_PRESSED: u32 = 0x19439e;
+pub(super) use crate::theme::{
+    BLUE, CANVAS, ERROR, LINE, MUTED, SELECTED, SIDEBAR_HOVER, SIDEBAR_PRESSED, TEXT, WASH,
+};
+use crate::theme::{BLUE_HOVER, BLUE_PRESSED, DISABLED_TEXT, SIDE};
+
 const CONTROL_RADIUS: f32 = 7.;
 const SIDEBAR_TOGGLE_SIZE: f32 = 28.;
 const SIDEBAR_TOGGLE_MARGIN: f32 = 12.;
@@ -115,8 +108,8 @@ impl Render for Explorer {
             .relative()
             .size_full()
             .flex()
-            .bg(rgb(CANVAS))
-            .text_color(rgb(TEXT))
+            .bg(paint(cx, CANVAS))
+            .text_color(paint(cx, TEXT))
             .text_size(px(13.))
             .track_focus(&self.focus)
             .key_context("Explorer")
@@ -251,10 +244,10 @@ impl Explorer {
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .bg(rgb(SIDE))
+            .bg(paint(cx, SIDE))
             .pt(px(HEADER_HEIGHT))
             .border_r_1()
-            .border_color(rgb(LINE))
+            .border_color(paint(cx, LINE))
             .child(
                 div()
                     .flex()
@@ -266,11 +259,11 @@ impl Explorer {
                         div()
                             .size(px(33.))
                             .rounded(px(9.))
-                            .bg(rgb(BLUE))
+                            .bg(primary_surface(cx))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_color(rgb(CANVAS))
+                            .text_color(gpui::white())
                             .child(icon("object-grid", 23.)),
                     )
                     .child(
@@ -286,7 +279,7 @@ impl Explorer {
                             .child(
                                 div()
                                     .text_size(px(11.))
-                                    .text_color(rgb(MUTED))
+                                    .text_color(paint(cx, MUTED))
                                     .child("Object storage"),
                             ),
                     ),
@@ -308,7 +301,7 @@ impl Explorer {
                             .justify_between()
                             .pl_2()
                             .mb_1()
-                            .child(side_label("Connections")),
+                            .child(side_label("Connections", cx)),
                     )
                     .child(
                         div()
@@ -326,7 +319,7 @@ impl Explorer {
                                     .pr_1()
                                     .mb_1()
                                     .rounded(px(CONTROL_RADIUS))
-                                    .when(active, |row| row.bg(rgb(SELECTED)))
+                                    .when(active, |row| row.bg(paint(cx, SELECTED)))
                                     .child(
                                         nav_row(
                                             SharedString::from(format!("connection-{id}")),
@@ -335,6 +328,7 @@ impl Explorer {
                                                 name.clone(),
                                                 if blocked { DISABLED_TEXT } else { foreground },
                                                 FontWeight::MEDIUM,
+                                                cx,
                                             )
                                             .max_w(px(width - 82.)),
                                             blocked,
@@ -359,8 +353,10 @@ impl Explorer {
                                             cx,
                                         )
                                         .size(px(28.))
+                                        .p_0()
                                         .flex_shrink_0()
-                                        .child(icon("folder-connection", 15.).text_color(rgb(
+                                        .child(icon("folder-connection", 15.).text_color(paint(
+                                            cx,
                                             if blocked { DISABLED_TEXT } else { 0x000000 },
                                         )))
                                         .tooltip("Edit connection")
@@ -380,6 +376,7 @@ impl Explorer {
                                         "Add connection",
                                         if blocked { DISABLED_TEXT } else { BLUE },
                                         FontWeight::MEDIUM,
+                                        cx,
                                     ),
                                     blocked,
                                     cx,
@@ -394,7 +391,7 @@ impl Explorer {
             .child(
                 div()
                     .border_t_1()
-                    .border_color(rgb(LINE))
+                    .border_color(paint(cx, LINE))
                     .mx_3()
                     .pt_3()
                     .pb_3()
@@ -412,12 +409,13 @@ impl Explorer {
                                     MUTED
                                 },
                                 FontWeight::MEDIUM,
+                                cx,
                             ),
                             blocked,
                             cx,
                         )
                         .when(self.active.is_none() && self.form.is_none(), |button| {
-                            button.bg(rgb(SELECTED))
+                            button.bg(paint(cx, SELECTED))
                         })
                         .on_click(
                             cx.listener(|this, _, window, cx| this.activate(None, window, cx)),
@@ -461,7 +459,7 @@ impl Explorer {
                 .flex_shrink_0()
                 .py_1()
                 .border_t_1()
-                .border_color(rgb(LINE))
+                .border_color(paint(cx, LINE))
                 .child(
                     explorer_button(
                         "toggle-pinned-folders",
@@ -480,8 +478,8 @@ impl Explorer {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .child(icon(chevron, 13.).text_color(rgb(MUTED)))
-                            .child(side_label("Pinned folders")),
+                            .child(icon(chevron, 13.).text_color(paint(cx, MUTED)))
+                            .child(side_label("Pinned folders", cx)),
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_pins(cx))),
                 )
@@ -527,24 +525,29 @@ impl Explorer {
                                             };
                                             let address =
                                                 format!("{} · {}", connection.name, pin.path);
+                                            let hover_color = paint(
+                                                cx,
+                                                if active { SIDEBAR_PRESSED } else { SIDEBAR_HOVER },
+                                            );
                                             div()
+                                                .id(("pin-row", index))
                                                 .flex()
                                                 .items_center()
                                                 .rounded(px(CONTROL_RADIUS))
-                                                .when(active, |row| row.bg(rgb(SELECTED)))
+                                                .when(active, |row| row.bg(paint(cx, SELECTED)))
+                                                .when(!rows_blocked, |row| {
+                                                    row.hover(|style| style.bg(hover_color))
+                                                })
                                                 .child(
-                                                    explorer_button(
-                                                        ("open-pin", index),
-                                                        gpui::transparent_black(),
-                                                        foreground,
-                                                        if active {
-                                                            SIDEBAR_PRESSED
-                                                        } else {
-                                                            SIDEBAR_HOVER
-                                                        },
-                                                        SIDEBAR_PRESSED,
-                                                        cx,
+                                                    Button::new(("open-pin", index))
+                                                    .custom(
+                                                        ButtonCustomVariant::new(cx)
+                                                            .color(transparent_black())
+                                                            .foreground(button_foreground(cx, foreground))
+                                                            .hover(transparent_black())
+                                                            .active(paint(cx, SIDEBAR_PRESSED).into()),
                                                     )
+                                                    .rounded(px(CONTROL_RADIUS))
                                                     .flex_1()
                                                     .min_w_0()
                                                     .h(px(PIN_ROW_HEIGHT))
@@ -566,16 +569,22 @@ impl Explorer {
                                                                     .items_center()
                                                                     .justify_center()
                                                                     .rounded(px(6.))
-                                                                    .bg(rgb(if active {
-                                                                        SIDEBAR_PRESSED
-                                                                    } else {
-                                                                        SIDEBAR_HOVER
-                                                                    }))
-                                                                    .text_color(rgb(if blocked {
-                                                                        DISABLED_TEXT
-                                                                    } else {
-                                                                        BLUE
-                                                                    }))
+                                                                    .bg(paint(
+                                                                        cx,
+                                                                        if active {
+                                                                            SIDEBAR_PRESSED
+                                                                        } else {
+                                                                            SIDEBAR_HOVER
+                                                                        },
+                                                                    ))
+                                                                    .text_color(paint(
+                                                                        cx,
+                                                                        if blocked {
+                                                                            DISABLED_TEXT
+                                                                        } else {
+                                                                            BLUE
+                                                                        },
+                                                                    ))
                                                                     .child(icon("folder", 15.)),
                                                             )
                                                             .child(
@@ -598,7 +607,9 @@ impl Explorer {
                                                                         div()
                                                                             .truncate()
                                                                             .text_size(px(11.))
-                                                                            .text_color(rgb(MUTED))
+                                                                            .text_color(paint(
+                                                                                cx, MUTED,
+                                                                            ))
                                                                             .child(context),
                                                                     ),
                                                             ),
@@ -624,7 +635,9 @@ impl Explorer {
                                                     .flex_shrink_0()
                                                     .disabled(rows_blocked)
                                                     .tooltip(format!("Unpin {address}"))
-                                                    .child(icon("x", 12.).text_color(rgb(MUTED)))
+                                                    .child(
+                                                        icon("x", 12.).text_color(paint(cx, MUTED)),
+                                                    )
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         this.remove_pin(&remove, cx);
                                                     })),
@@ -660,13 +673,7 @@ impl Explorer {
                 .unwrap_or("(empty prefix)")
                 .to_string()
         };
-        let title = self
-            .bucket_search
-            .as_ref()
-            .map_or(title, |term| format!("Search: {term}"));
-        let details = if self.bucket_search.is_some() {
-            format!("All folders in {name}")
-        } else if demo {
+        let details = if demo {
             "Sample data · Read-only".to_owned()
         } else if let Some(connection) = self.active_connection() {
             format!("{} · {}", connection.name, connection.region)
@@ -691,7 +698,7 @@ impl Explorer {
             .count();
         div().id("workspace").flex_1().min_w_0().h_full().flex().flex_col()
             .when(supports_drop, |d| {
-                d.drag_over::<ExternalPaths>(|s, _, _, _| s.bg(rgb(0xf1f6ff)))
+                d.drag_over::<ExternalPaths>(|s, _, _, cx| s.bg(paint(cx, 0xf1f6ff)))
                     .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                         if let Some(target) = this.upload_target() {
                             this.upload(paths.paths().to_vec(), target, cx);
@@ -709,9 +716,6 @@ impl Explorer {
                                         .child(div().truncate().text_size(px(27.)).font_weight(FontWeight::SEMIBOLD).child(title))
                                         .child(self.selection_summary(details, checked, cx)))
                                     .child(div().flex().flex_wrap().max_w_full().items_center().justify_end().gap_2().ml_auto()
-                                        .when_some(self.bucket_search.as_ref(), |d, _| d.child(
-                                            Button::new("leave-search").small().outline().label("Back to folder")
-                                                .on_click(cx.listener(|this, _, window, cx| this.leave_search(window, cx)))))
                                         .when(checked > 1, |d| d
                                             .child(icon_button("relocate-selection", "copy", "Copy or move selection")
                                                 .disabled(self.transferring())
@@ -729,9 +733,9 @@ impl Explorer {
                             .child(
                                 div().id("items").flex_1().min_h_0().overflow_y_scroll()
                                     .track_scroll(&self.scroll)
-                                    .when(self.loading && self.entries.is_empty(), |d| d.child(loading_rows()))
+                                    .when(self.loading && self.entries.is_empty(), |d| d.child(loading_rows(cx)))
                                     .when_some(self.error.as_deref(), |d, error| {
-                                        d.child(div().px_6().py_3().flex().items_center().gap_3().text_color(rgb(ERROR))
+                                        d.child(div().px_6().py_3().flex().items_center().gap_3().text_color(paint(cx, ERROR))
                                             .child(icon("circle-alert", 16.))
                                             .child(div().flex_1().child(error.to_owned()))
                                             .child(Button::new("retry").small().outline().label("Retry")
@@ -739,18 +743,14 @@ impl Explorer {
                                     })
                                     .when(entries.is_empty() && !self.loading && self.error.is_none(), |d| {
                                         let filtered = !self.search.read(cx).value().trim().is_empty();
-                                        let (title, hint) = if self.bucket_search.is_some() && self.next.is_some() {
-                                            ("No matches in the scanned pages", "Continue search to scan more objects.")
-                                        } else if self.bucket_search.is_some() {
-                                            ("No matching objects", "Try another search term.")
-                                        } else if filtered {
+                                        let (title, hint) = if filtered {
                                             ("No matching items", "Change the filter or load more items.")
                                         } else if loc.bucket.is_none() {
                                             ("No buckets found", "Create a bucket in your provider, or edit the connection to open a bucket by name.")
                                         } else {
                                             ("This folder is empty", "Upload files here to get started.")
                                         };
-                                        d.child(empty_state(if filtered || self.bucket_search.is_some() { "search" } else { "folder" }, title, hint))
+                                        d.child(empty_state(if filtered { "search" } else { "folder" }, title, hint, cx))
                                     })
                                     .when(!entries.is_empty(), |d| {
                                         if self.grid {
@@ -761,7 +761,7 @@ impl Explorer {
                                         }
                                     })
                                     .when(self.next.is_some(), |d| d.child(div().py_3().flex().justify_center()
-                                        .child(Button::new("load-more").small().outline().label(if self.loading { "Loading…" } else if self.bucket_search.is_some() { "Continue search" } else { "Load more" })
+                                        .child(Button::new("load-more").small().outline().label(if self.loading { "Loading…" } else { "Load more" })
                                             .disabled(self.loading)
                                             .on_click(cx.listener(|this, _, _, cx| this.fetch(true, cx)))))),
                             ),
@@ -771,32 +771,35 @@ impl Explorer {
             .when_some(self.transfer.as_ref(), |d, transfer| d.child(self.transfer_bar(transfer, cx)))
             .child(
                 div().h(px(33.)).flex_shrink_0().px_5().flex().items_center().justify_between()
-                    .border_t_1().border_color(rgb(LINE)).bg(rgb(WASH)).text_size(px(11.)).text_color(rgb(MUTED))
-                    .child(if self.bucket_search.is_some() {
-                        let matches = entries.len();
-                        let pages = self.search_pages;
-                        if self.loading { format!("Searching… · {pages} pages checked") }
-                        else { format!("{matches} {} · {pages} {} checked", if matches == 1 { "match" } else { "matches" }, if pages == 1 { "page" } else { "pages" }) }
-                    } else if self.loading { "Loading…".to_string() } else if self.next.is_some() { format!("{count} loaded") } else { count })
+                    .border_t_1().border_color(paint(cx, LINE)).bg(paint(cx, WASH)).text_size(px(11.)).text_color(paint(cx, MUTED))
+                    .child(if self.loading { "Loading…".to_string() } else if self.next.is_some() { format!("{count} loaded") } else { count })
                     .child(div().flex().items_center().gap_2().child(icon(if demo { "flask-conical" } else { "database" }, 12.))
                         .child(if demo { "Sample bucket" } else { "S3 connection" })),
             )
     }
 
     fn toolbar(&self, left_inset: Pixels, compact: bool, cx: &Context<Self>) -> Div {
-        let divider = || div().w(px(1.)).h(px(23.)).bg(rgb(LINE)).flex_shrink_0();
+        let divider = || {
+            div()
+                .w(px(1.))
+                .h(px(23.))
+                .bg(paint(cx, LINE))
+                .flex_shrink_0()
+        };
         let mut breadcrumb = div()
+            .id("breadcrumb-path")
             .flex()
             .items_center()
             .min_w_0()
-            .overflow_hidden()
+            .overflow_x_scroll()
+            .track_scroll(&self.breadcrumb_scroll)
             .gap_1();
         if self.can_list_buckets() {
             breadcrumb = breadcrumb.child(crumb("crumb-buckets", "Buckets").on_click(
                 cx.listener(|this, _, window, cx| this.navigate(Location::default(), window, cx)),
             ));
             if self.location.bucket.is_some() {
-                breadcrumb = breadcrumb.child(chevron());
+                breadcrumb = breadcrumb.child(chevron(cx));
             }
         }
         if let Some(bucket) = self.location.bucket.clone() {
@@ -821,7 +824,7 @@ impl Explorer {
                         bucket: self.location.bucket.clone(),
                         prefix: prefix.clone(),
                     };
-                    breadcrumb = breadcrumb.child(chevron()).child(
+                    breadcrumb = breadcrumb.child(chevron(cx)).child(
                         crumb(
                             ("crumb", i),
                             if part.is_empty() {
@@ -847,8 +850,8 @@ impl Explorer {
             .pr_4()
             .gap(px(if compact { 8. } else { 12. }))
             .border_b_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(CANVAS))
+            .border_color(paint(cx, LINE))
+            .bg(paint(cx, CANVAS))
             .child(
                 div()
                     .flex()
@@ -856,7 +859,7 @@ impl Explorer {
                     .gap_1()
                     .child(
                         icon_button("back", "chevron-left", "Back")
-                            .disabled(self.history.is_empty() && self.bucket_search.is_none())
+                            .disabled(self.history.is_empty())
                             .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
                     )
                     .child(
@@ -890,52 +893,39 @@ impl Explorer {
                     )
                     .child(divider())
             })
-            .when(
-                self.active.is_some() && self.location.bucket.is_some(),
-                |toolbar| {
-                    toolbar.child(
-                        view_button(
-                            "pin-folder",
-                            "star",
-                            if self.pinned_here() {
-                                "Unpin folder"
-                            } else {
-                                "Pin folder"
-                            },
-                            self.pinned_here(),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_pin(cx))),
-                    )
-                },
-            )
-            .child(div().flex_1().min_w_0().child(breadcrumb))
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap_1()
-                    .flex_shrink_0()
-                    .child(
-                        div()
-                            .w(px(if compact { 112. } else { 160. }))
-                            .child(Input::new(&self.search).small().prefix(kit_icon("search"))),
-                    )
+                    .child(breadcrumb)
                     .when(
                         self.active.is_some() && self.location.bucket.is_some(),
-                        |search| {
-                            search.child(
-                                Button::new("bucket-search")
-                                    .outline()
-                                    .small()
-                                    .compact()
-                                    .label("Search bucket")
-                                    .tooltip("Search all folders in this bucket")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.search_dialog(window, cx)
-                                    })),
+                        |path| {
+                            path.child(
+                                view_button(
+                                    "pin-folder",
+                                    "star",
+                                    if self.pinned_here() {
+                                        "Unpin folder"
+                                    } else {
+                                        "Pin folder"
+                                    },
+                                    self.pinned_here(),
+                                    cx,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_pin(cx))),
                             )
                         },
                     ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .w(px(if compact { 112. } else { 160. }))
+                    .child(Input::new(&self.search).small().prefix(kit_icon("search"))),
             )
             .child(
                 div()
@@ -943,10 +933,10 @@ impl Explorer {
                     .items_center()
                     .gap(px(2.))
                     .rounded(px(7.))
-                    .bg(rgb(SIDE))
+                    .bg(paint(cx, SIDE))
                     .p(px(2.))
                     .child(
-                        view_button("list-view", "list", "List view", !self.grid).on_click(
+                        view_button("list-view", "list", "List view", !self.grid, cx).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.grid = false;
                                 this.scroll.set_offset(Point::default());
@@ -955,23 +945,42 @@ impl Explorer {
                         ),
                     )
                     .child(
-                        view_button("grid-view", "layout-grid", "Icon view", self.grid).on_click(
-                            cx.listener(|this, _, _, cx| {
+                        view_button("grid-view", "layout-grid", "Icon view", self.grid, cx)
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.grid = true;
                                 this.scroll.set_offset(Point::default());
                                 cx.notify();
-                            }),
-                        ),
+                            })),
                     ),
             )
             .child(
-                view_button("details", "panel-right", "Toggle details", self.inspector).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.inspector = !this.inspector;
-                        cx.notify();
-                    }),
-                ),
+                view_button(
+                    "details",
+                    "panel-right",
+                    "Toggle details",
+                    self.inspector,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.inspector = !this.inspector;
+                    cx.notify();
+                })),
             )
+            .child({
+                let (glyph, label) = if theme::is_dark(cx) {
+                    ("sun", "Switch to light mode")
+                } else {
+                    ("moon", "Switch to dark mode")
+                };
+                icon_button("theme-toggle", glyph, label).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        if let Err(error) = theme::toggle(window, cx) {
+                            this.report("Could not save appearance", error.to_string(), true);
+                        }
+                        cx.notify();
+                    },
+                ))
+            })
     }
 
     fn table_header(&self, compact: bool, visible_files: usize, cx: &Context<Self>) -> Div {
@@ -986,9 +995,9 @@ impl Explorer {
             .items_center()
             .h(px(35.))
             .px_6()
-            .bg(rgb(WASH))
+            .bg(paint(cx, WASH))
             .border_y_1()
-            .border_color(rgb(LINE))
+            .border_color(paint(cx, LINE))
             .when(self.location.bucket.is_some(), |header| {
                 let checked = self.checked_files.len();
                 let mark = if checked == 0 {
@@ -1017,7 +1026,7 @@ impl Explorer {
                         ),
                     )
                     .when(self.grid, |header| {
-                        header.child(side_label("Select visible files"))
+                        header.child(side_label("Select visible files", cx))
                     })
             })
             .when(!self.grid, |header| {
@@ -1042,7 +1051,7 @@ impl Explorer {
                                     .cursor_pointer()
                                     .text_size(px(11.))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(if current { TEXT } else { MUTED }))
+                                    .text_color(paint(cx, if current { TEXT } else { MUTED }))
                                     .when(width == 0., |d| d.flex_1().min_w_0())
                                     .when(width != 0., |d| d.w(px(width)).flex_shrink_0())
                                     .child(name)
@@ -1069,7 +1078,7 @@ impl Explorer {
                                     .w(px(ACTIONS_COLUMN_WIDTH))
                                     .flex_shrink_0()
                                     .text_size(px(11.))
-                                    .text_color(rgb(MUTED))
+                                    .text_color(paint(cx, MUTED))
                                     .child("Actions"),
                             )
                         },
@@ -1079,12 +1088,8 @@ impl Explorer {
 
     fn entry(&self, entry: &Entry, grid: bool, compact: bool, cx: &Context<Self>) -> Stateful<Div> {
         let target = entry.clone();
-        let name = if self.bucket_search.is_some() {
-            entry.key.clone()
-        } else {
-            entry.name().to_owned()
-        };
-        let marker = entry_marker(entry, if grid { 40. } else { 28. });
+        let name = entry.name().to_owned();
+        let marker = entry_marker(entry, if grid { 40. } else { 28. }, cx);
         let active = self
             .selected
             .as_ref()
@@ -1122,8 +1127,8 @@ impl Explorer {
                 entry.kind as u8, entry.key
             )))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(if highlighted { SELECTED } else { WASH })))
-            .when(highlighted, |d| d.bg(rgb(SELECTED)))
+            .hover(|s| s.bg(paint(cx, if highlighted { SELECTED } else { WASH })))
+            .when(highlighted, |d| d.bg(paint(cx, SELECTED)))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.select(target.clone(), event.click_count() > 1, window, cx)
             }));
@@ -1145,7 +1150,7 @@ impl Explorer {
                 .justify_center()
                 .rounded(px(9.))
                 .border_1()
-                .border_color(rgb(if highlighted { 0xb9cffb } else { LINE }))
+                .border_color(paint(cx, if highlighted { 0xb9cffb } else { LINE }))
                 .when_some(checkbox, |d, checkbox| {
                     d.child(div().absolute().top_1().left_1().child(checkbox))
                 })
@@ -1158,7 +1163,7 @@ impl Explorer {
                 .h(px(43.))
                 .px_6()
                 .border_b_1()
-                .border_color(rgb(0xeff3f8))
+                .border_color(paint(cx, 0xeff3f8))
                 .when(self.location.bucket.is_some(), |d| {
                     d.child(div().w(px(30.)).flex_shrink_0().children(checkbox))
                 })
@@ -1173,7 +1178,9 @@ impl Explorer {
                         .child(marker)
                         .child(div().truncate().font_weight(FontWeight::MEDIUM).child(name)),
                 )
-                .when(!compact, |d| d.child(table_value(entry_kind(entry), 103.)))
+                .when(!compact, |d| {
+                    d.child(table_value(entry_kind(entry), 103., cx))
+                })
                 .child(table_value(
                     if entry.kind == Kind::Object {
                         bytes(entry.size)
@@ -1181,11 +1188,13 @@ impl Explorer {
                         "—".into()
                     },
                     if compact { 77. } else { 105. },
+                    cx,
                 ))
                 .when(!compact || self.location.bucket.is_none(), |row| {
                     row.child(table_value(
                         storage::format_date(&entry.modified),
                         if compact { 99. } else { 132. },
+                        cx,
                     ))
                 })
                 .when(
@@ -1228,7 +1237,7 @@ impl Explorer {
             )
             .child(
                 icon_button("delete-file", "trash", "Delete file")
-                    .text_color(rgb(ERROR))
+                    .text_color(paint(cx, ERROR))
                     .disabled(self.transferring())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
@@ -1247,7 +1256,7 @@ impl Explorer {
         };
         explorer_button(
             "upload",
-            rgb(BLUE).into(),
+            primary_surface(cx).into(),
             CANVAS,
             BLUE_HOVER,
             BLUE_PRESSED,
@@ -1258,8 +1267,8 @@ impl Explorer {
         .when_some(disabled_hint, |button, hint| {
             button
                 .disabled(true)
-                .bg(rgb(WASH))
-                .border_color(rgb(LINE))
+                .bg(paint(cx, WASH))
+                .border_color(paint(cx, LINE))
                 .tooltip(hint)
         })
         .child(button_label(
@@ -1271,6 +1280,7 @@ impl Explorer {
                 CANVAS
             },
             FontWeight::SEMIBOLD,
+            cx,
         ))
         .on_click(cx.listener(|this, _, _, cx| this.upload_prompt(cx)))
     }
@@ -1279,7 +1289,7 @@ impl Explorer {
         let disabled = self.deleting() || self.upload_target().is_none();
         explorer_button(
             "new-folder",
-            rgb(SELECTED).into(),
+            paint(cx, SELECTED).into(),
             BLUE,
             0xdbe8ff,
             0xcddfff,
@@ -1293,6 +1303,7 @@ impl Explorer {
             "New folder",
             if disabled { DISABLED_TEXT } else { BLUE },
             FontWeight::SEMIBOLD,
+            cx,
         ))
         .on_click(cx.listener(|this, _, window, cx| this.edit_object(None, window, cx)))
     }
@@ -1305,14 +1316,14 @@ impl Explorer {
             .h(px(24.))
             .min_w_0()
             .text_size(px(12.))
-            .text_color(rgb(MUTED))
+            .text_color(paint(cx, MUTED))
             .when(checked == 0, |d| d.child(div().truncate().child(details)))
             .when(checked > 0, |d| {
                 d.child(
                     div()
                         .flex_shrink_0()
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(BLUE))
+                        .text_color(paint(cx, BLUE))
                         .child(format!("{checked} selected")),
                 )
                 .child(
@@ -1348,6 +1359,7 @@ impl Explorer {
             format!("Delete ({checked})"),
             if unavailable { DISABLED_TEXT } else { ERROR },
             FontWeight::SEMIBOLD,
+            cx,
         ))
         .on_click(cx.listener(|this, _, window, cx| {
             let entries = this.checked_entries(cx);
@@ -1369,7 +1381,7 @@ impl Explorer {
         };
         explorer_button(
             "download",
-            rgb(WASH).into(),
+            paint(cx, WASH).into(),
             TEXT,
             SIDEBAR_HOVER,
             SIDEBAR_PRESSED,
@@ -1377,12 +1389,12 @@ impl Explorer {
         )
         .h(px(34.))
         .px_3()
-        .border_color(rgb(LINE))
+        .border_color(paint(cx, LINE))
         .when_some(unavailable, |button, tip| {
             button
                 .disabled(true)
-                .bg(rgb(WASH))
-                .border_color(rgb(LINE))
+                .bg(paint(cx, WASH))
+                .border_color(paint(cx, LINE))
                 .tooltip(tip)
         })
         .child(button_label(
@@ -1394,6 +1406,7 @@ impl Explorer {
                 TEXT
             },
             FontWeight::SEMIBOLD,
+            cx,
         ))
         .on_click(cx.listener(|this, _, _, cx| this.download_selection(cx)))
     }
@@ -1434,8 +1447,8 @@ impl Explorer {
             .flex()
             .flex_col()
             .border_l_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(WASH))
+            .border_color(paint(cx, LINE))
+            .bg(paint(cx, WASH))
             .child(
                 div()
                     .h(px(50.))
@@ -1445,7 +1458,7 @@ impl Explorer {
                     .items_center()
                     .justify_between()
                     .border_b_1()
-                    .border_color(rgb(LINE))
+                    .border_color(paint(cx, LINE))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("Details"))
                     .child(icon_button("close-details", "x", "Hide details").on_click(
                         cx.listener(|this, _, _, cx| {
@@ -1461,7 +1474,7 @@ impl Explorer {
                     .min_h_0()
                     .overflow_y_scroll()
                     .p_4()
-                    .child(entry_marker(entry, 46.))
+                    .child(entry_marker(entry, 46., cx))
                     .child(
                         div()
                             .mt_3()
@@ -1475,10 +1488,10 @@ impl Explorer {
                         div()
                             .mt_1()
                             .text_size(px(11.))
-                            .text_color(rgb(MUTED))
+                            .text_color(paint(cx, MUTED))
                             .child(entry_kind(entry)),
                     )
-                    .child(div().my_4().h(px(1.)).bg(rgb(LINE)))
+                    .child(div().my_4().h(px(1.)).bg(paint(cx, LINE)))
                     .when(!address.is_empty(), |d| {
                         d.child(self.path_details(address, cx))
                     })
@@ -1496,33 +1509,6 @@ impl Explorer {
                                     .disabled(self.transferring())
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.relocate_dialog(vec![item.clone()], window, cx)
-                                    })),
-                            )
-                        },
-                    )
-                    .when(
-                        self.bucket_search.is_some() && entry.kind == Kind::Object,
-                        |d| {
-                            let prefix = entry
-                                .key
-                                .rsplit_once('/')
-                                .map_or(String::new(), |(parent, _)| format!("{parent}/"));
-                            d.child(
-                                Button::new("search-result-folder")
-                                    .small()
-                                    .outline()
-                                    .w_full()
-                                    .mb_2()
-                                    .label("Open containing folder")
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.navigate(
-                                            Location {
-                                                bucket: this.location.bucket.clone(),
-                                                prefix: prefix.clone(),
-                                            },
-                                            window,
-                                            cx,
-                                        );
                                     })),
                             )
                         },
@@ -1546,7 +1532,7 @@ impl Explorer {
                         d.child(
                             explorer_button(
                                 "preview-object",
-                                rgb(SELECTED).into(),
+                                paint(cx, SELECTED).into(),
                                 BLUE,
                                 SIDEBAR_PRESSED,
                                 0xcdddf6,
@@ -1560,6 +1546,7 @@ impl Explorer {
                                 "Preview file",
                                 BLUE,
                                 FontWeight::SEMIBOLD,
+                                cx,
                             ))
                             .on_click(cx.listener(
                                 move |this, _, window, cx| {
@@ -1567,15 +1554,19 @@ impl Explorer {
                                 },
                             )),
                         )
-                        .child(detail("Size", bytes(entry.size)))
-                        .child(detail("Modified", storage::format_date(&entry.modified)))
+                        .child(detail("Size", bytes(entry.size), cx))
+                        .child(detail(
+                            "Modified",
+                            storage::format_date(&entry.modified),
+                            cx,
+                        ))
                     })
                     .when(selected.is_none(), |d| {
                         d.child(
                             div()
                                 .pt_3()
                                 .text_size(px(12.))
-                                .text_color(rgb(MUTED))
+                                .text_color(paint(cx, MUTED))
                                 .child("Select an item to see its details."),
                         )
                     }),
@@ -1603,6 +1594,7 @@ impl Explorer {
             if copied { "Copied" } else { "Copy path" },
             BLUE,
             FontWeight::MEDIUM,
+            cx,
         ));
         div()
             .flex()
@@ -1615,7 +1607,7 @@ impl Explorer {
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .child(side_label("S3 path"))
+                    .child(side_label("S3 path", cx))
                     .child(clipboard.on_click({
                         let address = address.clone();
                         cx.listener(move |this, _, _, cx| this.copy_path(address.clone(), cx))
@@ -1633,12 +1625,12 @@ impl Explorer {
             .py_2()
             .flex_shrink_0()
             .border_t_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(if transfer.error { 0xfff3f5 } else { 0xf0f6ff }))
+            .border_color(paint(cx, LINE))
+            .bg(paint(cx, if transfer.error { 0xfff3f5 } else { 0xf0f6ff }))
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_color(rgb(if transfer.error { ERROR } else { BLUE }))
+                    .text_color(paint(cx, if transfer.error { ERROR } else { BLUE }))
                     .child(icon(
                         if transfer.error {
                             "circle-alert"
@@ -1662,7 +1654,7 @@ impl Explorer {
                     .min_w_0()
                     .truncate()
                     .text_size(px(12.))
-                    .text_color(rgb(MUTED))
+                    .text_color(paint(cx, MUTED))
                     .child(transfer.detail.clone()),
             )
             .when(!transfer.running, |d| {
@@ -1684,7 +1676,7 @@ impl Explorer {
             .min_w_0()
             .h_full()
             .overflow_y_scroll()
-            .bg(rgb(CANVAS))
+            .bg(paint(cx, CANVAS))
             .child(
                 div()
                     .mx_auto()
@@ -1706,7 +1698,7 @@ impl Explorer {
                         div()
                             .mt_1()
                             .mb_5()
-                            .text_color(rgb(MUTED))
+                            .text_color(paint(cx, MUTED))
                             .child("Connect to Amazon S3 or another S3-compatible service."),
                     )
                     .child(form_field("Connection name", &form.name, form.saving))
@@ -1747,7 +1739,7 @@ impl Explorer {
                             div()
                                 .mb_2()
                                 .text_size(px(12.))
-                                .text_color(rgb(MUTED))
+                                .text_color(paint(cx, MUTED))
                                 .child(
                                     "Leave the secret and token blank to keep saved credentials.",
                                 ),
@@ -1768,14 +1760,19 @@ impl Explorer {
                             })),
                     )
                     .when_some(form.error.as_ref(), |d, error| {
-                        d.child(div().mt_3().text_color(rgb(ERROR)).child(error.clone()))
+                        d.child(
+                            div()
+                                .mt_3()
+                                .text_color(paint(cx, ERROR))
+                                .child(error.clone()),
+                        )
                     })
                     .child(
                         div()
                             .mt_5()
                             .pt_4()
                             .border_t_1()
-                            .border_color(rgb(LINE))
+                            .border_color(paint(cx, LINE))
                             .flex()
                             .items_center()
                             .gap_3()
@@ -1789,7 +1786,12 @@ impl Explorer {
                                 d.child(
                                     explorer_button(
                                         "remove-connection",
-                                        rgb(background).into(),
+                                        if form.confirm_remove {
+                                            danger_surface(cx)
+                                        } else {
+                                            paint(cx, background)
+                                        }
+                                        .into(),
                                         foreground,
                                         hover,
                                         pressed,
@@ -1807,6 +1809,7 @@ impl Explorer {
                                             foreground
                                         },
                                         FontWeight::MEDIUM,
+                                        cx,
                                     ))
                                     .on_click(cx.listener(
                                         |this, _, window, cx| this.remove_connection(window, cx),
@@ -1817,7 +1820,7 @@ impl Explorer {
                             .child(
                                 explorer_button(
                                     "cancel",
-                                    rgb(CANVAS).into(),
+                                    paint(cx, CANVAS).into(),
                                     TEXT,
                                     SIDEBAR_HOVER,
                                     SIDEBAR_PRESSED,
@@ -1825,17 +1828,16 @@ impl Explorer {
                                 )
                                 .h(px(36.))
                                 .px_4()
-                                .border_color(rgb(LINE))
+                                .border_color(paint(cx, LINE))
                                 .disabled(form.saving)
                                 .child(
                                     div()
                                         .text_size(px(13.))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(if form.saving {
-                                            DISABLED_TEXT
-                                        } else {
-                                            TEXT
-                                        }))
+                                        .text_color(paint(
+                                            cx,
+                                            if form.saving { DISABLED_TEXT } else { TEXT },
+                                        ))
                                         .child("Cancel"),
                                 )
                                 .on_click(cx.listener(
@@ -1849,7 +1851,7 @@ impl Explorer {
                             .child(
                                 explorer_button(
                                     "save-connection",
-                                    rgb(BLUE).into(),
+                                    primary_surface(cx).into(),
                                     CANVAS,
                                     BLUE_HOVER,
                                     BLUE_PRESSED,
@@ -1862,11 +1864,10 @@ impl Explorer {
                                     div()
                                         .text_size(px(13.))
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(if form.saving {
-                                            DISABLED_TEXT
-                                        } else {
-                                            CANVAS
-                                        }))
+                                        .text_color(button_foreground(
+                                            cx,
+                                            if form.saving { DISABLED_TEXT } else { CANVAS },
+                                        ))
                                         .child(if form.saving {
                                             "Connecting…"
                                         } else if form.editing.is_some() {
@@ -1927,15 +1928,22 @@ fn selection_control(
             .size(px(15.))
             .rounded(px(4.))
             .border_1()
-            .border_color(rgb(if disabled {
-                LINE
-            } else if marked {
-                BLUE
+            .border_color(paint(
+                cx,
+                if disabled {
+                    LINE
+                } else if marked {
+                    BLUE
+                } else {
+                    0x8798ad
+                },
+            ))
+            .bg(if marked {
+                primary_surface(cx)
             } else {
-                0x8798ad
-            }))
-            .bg(rgb(if marked { BLUE } else { CANVAS }))
-            .text_color(rgb(CANVAS))
+                paint(cx, CANVAS)
+            })
+            .text_color(gpui::white())
             .flex()
             .items_center()
             .justify_center()
@@ -1943,7 +1951,7 @@ fn selection_control(
                 square.child(icon("check", 11.))
             })
             .when(mark == CheckMark::Mixed, |square| {
-                square.child(div().w(px(7.)).h(px(2.)).rounded_full().bg(rgb(CANVAS)))
+                square.child(div().w(px(7.)).h(px(2.)).rounded_full().bg(gpui::white()))
             }),
     )
 }
@@ -1964,9 +1972,15 @@ pub(super) fn icon_button(id: impl Into<ElementId>, name: &str, label: &'static 
         .tooltip(label)
 }
 
-fn view_button(id: impl Into<ElementId>, name: &str, label: &'static str, chosen: bool) -> Button {
+fn view_button(
+    id: impl Into<ElementId>,
+    name: &str,
+    label: &'static str,
+    chosen: bool,
+    cx: &App,
+) -> Button {
     icon_button(id, name, label).when(chosen, |button| {
-        button.bg(rgb(SELECTED)).text_color(rgb(BLUE))
+        button.bg(paint(cx, SELECTED)).text_color(paint(cx, BLUE))
     })
 }
 
@@ -1980,10 +1994,18 @@ pub(super) fn explorer_button(
 ) -> Button {
     let style = ButtonCustomVariant::new(cx)
         .color(background)
-        .foreground(rgb(foreground).into())
-        .hover(rgb(hover).into())
-        .active(rgb(pressed).into());
+        .foreground(button_foreground(cx, foreground))
+        .hover(paint(cx, hover).into())
+        .active(paint(cx, pressed).into());
     Button::new(id).custom(style).rounded(px(CONTROL_RADIUS))
+}
+
+fn button_foreground(cx: &App, color: u32) -> Hsla {
+    if color == CANVAS {
+        gpui::white()
+    } else {
+        paint(cx, color).into()
+    }
 }
 
 pub(super) fn button_label(
@@ -1991,6 +2013,7 @@ pub(super) fn button_label(
     title: impl Into<SharedString>,
     color: u32,
     weight: FontWeight,
+    cx: &App,
 ) -> Div {
     div()
         .min_w_0()
@@ -1998,7 +2021,7 @@ pub(super) fn button_label(
         .items_center()
         .gap_2()
         .text_size(px(13.))
-        .text_color(rgb(color))
+        .text_color(button_foreground(cx, color))
         .font_weight(weight)
         .child(icon(glyph, 15.))
         .child(div().min_w_0().truncate().child(title.into()))
@@ -2024,10 +2047,10 @@ fn nav_row(id: impl Into<ElementId>, label: Div, blocked: bool, cx: &App) -> But
     .child(label)
 }
 
-pub(super) fn side_label(text: &'static str) -> Div {
+pub(super) fn side_label(text: &'static str, cx: &App) -> Div {
     div()
         .text_size(px(11.))
-        .text_color(rgb(MUTED))
+        .text_color(paint(cx, MUTED))
         .font_weight(FontWeight::SEMIBOLD)
         .child(text)
 }
@@ -2036,33 +2059,38 @@ fn crumb(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Button {
     Button::new(id).ghost().small().max_w(px(176.)).label(title)
 }
 
-fn chevron() -> Div {
+fn chevron(cx: &App) -> Div {
     div()
-        .text_color(rgb(MUTED))
+        .text_color(paint(cx, MUTED))
         .child(icon("chevron-right", 12.))
 }
 
-fn table_value(label: impl Into<SharedString>, width: f32) -> Div {
+fn table_value(label: impl Into<SharedString>, width: f32, cx: &App) -> Div {
     div()
         .w(px(width))
         .flex_shrink_0()
         .truncate()
         .text_size(px(12.))
-        .text_color(rgb(MUTED))
+        .text_color(paint(cx, MUTED))
         .child(label.into())
 }
 
-fn detail(label: &'static str, value: String) -> Div {
+fn detail(label: &'static str, value: String, cx: &App) -> Div {
     div()
         .flex()
         .flex_col()
         .gap_1()
         .mb_3()
-        .child(div().text_size(px(11.)).text_color(rgb(MUTED)).child(label))
+        .child(
+            div()
+                .text_size(px(11.))
+                .text_color(paint(cx, MUTED))
+                .child(label),
+        )
         .child(div().text_size(px(12.)).overflow_hidden().child(value))
 }
 
-fn empty_state(glyph: &'static str, title: &'static str, hint: &'static str) -> Div {
+fn empty_state(glyph: &'static str, title: &'static str, hint: &'static str, cx: &App) -> Div {
     div()
         .py_12()
         .px_5()
@@ -2075,8 +2103,8 @@ fn empty_state(glyph: &'static str, title: &'static str, hint: &'static str) -> 
             div()
                 .size(px(48.))
                 .rounded(px(10.))
-                .bg(rgb(SELECTED))
-                .text_color(rgb(BLUE))
+                .bg(paint(cx, SELECTED))
+                .text_color(paint(cx, BLUE))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -2089,10 +2117,15 @@ fn empty_state(glyph: &'static str, title: &'static str, hint: &'static str) -> 
                 .text_size(px(15.))
                 .child(title),
         )
-        .child(div().text_color(rgb(MUTED)).max_w(px(300.)).child(hint))
+        .child(
+            div()
+                .text_color(paint(cx, MUTED))
+                .max_w(px(300.))
+                .child(hint),
+        )
 }
 
-fn loading_rows() -> Div {
+fn loading_rows(cx: &App) -> Div {
     div().children((0..6).map(|i| {
         div()
             .h(px(43.))
@@ -2101,19 +2134,19 @@ fn loading_rows() -> Div {
             .items_center()
             .gap_3()
             .border_b_1()
-            .border_color(rgb(0xeff3f8))
-            .child(div().size(px(27.)).rounded(px(6.)).bg(rgb(SIDE)))
+            .border_color(paint(cx, 0xeff3f8))
+            .child(div().size(px(27.)).rounded(px(6.)).bg(paint(cx, SIDE)))
             .child(
                 div()
                     .w(px(92. + (i % 3) as f32 * 24.))
                     .h(px(9.))
                     .rounded_full()
-                    .bg(rgb(SIDE)),
+                    .bg(paint(cx, SIDE)),
             )
     }))
 }
 
-fn entry_marker(entry: &Entry, size: f32) -> Div {
+fn entry_marker(entry: &Entry, size: f32, cx: &App) -> Div {
     let (glyph, fg, bg) = match entry_kind(entry) {
         "Bucket" => ("database", BLUE, SELECTED),
         "Folder" => ("folder", BLUE, SELECTED),
@@ -2131,8 +2164,8 @@ fn entry_marker(entry: &Entry, size: f32) -> Div {
         .items_center()
         .justify_center()
         .rounded(px(if size > 35. { 9. } else { 6. }))
-        .bg(rgb(bg))
-        .text_color(rgb(fg))
+        .bg(paint(cx, bg))
+        .text_color(paint(cx, fg))
         .child(icon(glyph, size * 0.55))
 }
 

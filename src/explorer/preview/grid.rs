@@ -273,6 +273,7 @@ impl TableDelegate for Cells {
         let value = self.data.rows[row]
             .get(column - 1)
             .cloned()
+            .map(SharedString::new)
             .unwrap_or_default();
         self.highlight(cell, position)
             .id(("preview-cell", column))

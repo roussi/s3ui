@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use anyhow::{Context, Result, ensure};
 use async_zip::base::read::mem::ZipFileReader;
 use futures_lite::{future::block_on, io::AsyncReadExt};
-use gpui::SharedString;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 const MAX_COLUMNS: usize = 256;
 const MAX_ROWS: usize = 50_000;
@@ -12,10 +12,11 @@ const MAX_CELLS: usize = 250_000;
 const XML_LIMIT: u64 = 16 * 1024 * 1024;
 const MAX_WORKSHEETS: usize = 32;
 
+#[derive(Serialize)]
 pub struct Sheet {
     pub name: String,
     pub headers: Vec<String>,
-    pub rows: Vec<Vec<SharedString>>,
+    pub rows: Vec<Vec<Arc<str>>>,
     pub truncated: bool,
 }
 
@@ -71,7 +72,7 @@ pub fn delimited(source: &str, tab_separated: bool, truncated: bool) -> Result<W
             name: String::new(),
             headers,
             rows: rows
-                .map(|row| row.into_iter().map(SharedString::from).collect())
+                .map(|row| row.into_iter().map(Arc::<str>::from).collect())
                 .collect(),
             truncated: limited,
         }],
@@ -170,7 +171,7 @@ async fn read_excel(source: Vec<u8>) -> Result<Workbook> {
     };
     let strings: Vec<_> = strings
         .into_iter()
-        .map(|text| SharedString::from(text.into_string()))
+        .map(|text| Arc::<str>::from(text.into_string()))
         .collect();
     let by_id: HashMap<_, _> = links
         .links
@@ -261,12 +262,7 @@ async fn read_xml<T: serde::de::DeserializeOwned>(
         .context("Couldn’t read the Excel workbook.")
 }
 
-fn to_sheet(
-    name: String,
-    data: Worksheet,
-    strings: &[SharedString],
-    budget: usize,
-) -> (Sheet, usize) {
+fn to_sheet(name: String, data: Worksheet, strings: &[Arc<str>], budget: usize) -> (Sheet, usize) {
     let mut rows = Vec::new();
     let mut width = 0;
     let mut used = 0;
@@ -292,7 +288,7 @@ fn to_sheet(
                 continue;
             }
             if cells.len() <= column {
-                cells.resize(column + 1, SharedString::default());
+                cells.resize(column + 1, Arc::from(""));
             }
             cells[column] = match cell.kind.as_str() {
                 "s" => cell
@@ -462,6 +458,10 @@ mod tests {
     use super::*;
     use async_zip::{Compression, ZipEntryBuilder, base::write::ZipFileWriter};
 
+    fn values(row: &[Arc<str>]) -> Vec<&str> {
+        row.iter().map(AsRef::as_ref).collect()
+    }
+
     #[test]
     fn previews_semicolon_csv_with_quoted_and_partial_records() -> Result<()> {
         let workbook = delimited(
@@ -471,7 +471,10 @@ mod tests {
         )?;
         let sheet = &workbook.sheets[0];
         assert_eq!(sheet.headers, ["code", "name", "note"]);
-        assert_eq!(sheet.rows[0], ["001", "Paris; France", "line 1\nline 2"]);
+        assert_eq!(
+            values(&sheet.rows[0]),
+            ["001", "Paris; France", "line 1\nline 2"]
+        );
         assert_eq!(sheet.rows.len(), 1);
         assert!(sheet.truncated);
         Ok(())
@@ -523,8 +526,8 @@ mod tests {
         assert_eq!(summary.name, "Summary");
         assert_eq!(summary.headers, ["A", "B", "C"]);
         assert!(summary.rows[0].is_empty());
-        assert_eq!(summary.rows[1], ["", "North region", "6"]);
-        assert_eq!(workbook.sheets[1].rows[0], ["Inventory", "TRUE"]);
+        assert_eq!(values(&summary.rows[1]), ["", "North region", "6"]);
+        assert_eq!(values(&workbook.sheets[1].rows[0]), ["Inventory", "TRUE"]);
         Ok(())
     }
 }

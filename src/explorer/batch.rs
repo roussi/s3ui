@@ -33,7 +33,7 @@ impl Explorer {
         cx.notify();
     }
 
-    fn checked_entries(&self, cx: &App) -> Vec<Entry> {
+    pub(super) fn checked_entries(&self, cx: &App) -> Vec<Entry> {
         self.visible_entries(cx)
             .into_iter()
             .filter(|entry| entry.kind == Kind::Object && self.checked_files.contains(&entry.key))
@@ -41,12 +41,10 @@ impl Explorer {
             .collect()
     }
 
-    pub(super) fn download_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn download_selection(&mut self, cx: &mut Context<Self>) {
         let entries = self.checked_entries(cx);
-        match entries.as_slice() {
-            [] => self.download(window, cx),
-            [entry] => self.download_one(entry.clone(), cx),
-            _ => self.pick_batch_download(entries, cx),
+        if entries.len() > 1 {
+            self.pick_batch_download(entries, cx);
         }
     }
 
@@ -92,12 +90,16 @@ impl Explorer {
         .detach();
     }
 
-    pub(super) fn confirm_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn confirm_delete(
+        &mut self,
+        entries: Vec<Entry>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some((client, bucket, prefix)) = self.upload_target().filter(|_| !self.transferring())
         else {
             return;
         };
-        let entries = self.checked_entries(cx);
         let count = entries.len();
         if count == 0 || window.has_active_dialog(cx) {
             return;

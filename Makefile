@@ -3,7 +3,7 @@
 CARGO ?= cargo
 PYTHON ?= python3
 
-.PHONY: help run dev watch build release check test fmt fmt-check clippy verify bundle bundle-debug clean
+.PHONY: help run dev watch build release check test fmt fmt-check clippy verify bundle bundle-debug clean web web-dev web-test docker-build docker-up docker-down
 
 help:
 	@printf '%s\n' \
@@ -20,6 +20,12 @@ help:
 		'make verify       Check formatting, lint, and run tests' \
 		'make bundle       Build and sign the release macOS app bundle' \
 		'make bundle-debug Build and sign the debug macOS app bundle' \
+		'make web          Run the standalone web server on port 8080' \
+		'make web-dev      Run the web server with live reload (port 8081 if free)' \
+		'make web-test     Run the web and shared storage tests' \
+		'make docker-build Build the S3UI web image' \
+		'make docker-up    Build and start S3UI Web with Compose' \
+		'make docker-down  Stop the Compose services' \
 		'make clean        Remove Cargo build output'
 
 run:
@@ -58,6 +64,24 @@ bundle:
 
 bundle-debug:
 	CARGO="$(CARGO)" scripts/bundle-macos.sh debug
+
+web:
+	$(CARGO) run --locked --no-default-features --features web --bin s3ui-web
+
+web-dev:
+	$(PYTHON) scripts/dev.py "$(CARGO)" --web
+
+web-test:
+	$(CARGO) test --locked --no-default-features --features web
+
+docker-build:
+	docker compose build
+
+docker-up:
+	docker compose up --build -d
+
+docker-down:
+	docker compose down
 
 clean:
 	$(CARGO) clean

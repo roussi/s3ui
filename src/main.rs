@@ -1,6 +1,6 @@
 mod explorer;
 mod preview;
-mod storage;
+use s3ui::storage;
 
 use std::borrow::Cow;
 

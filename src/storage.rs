@@ -1,3 +1,4 @@
+mod edit;
 mod parallel;
 
 use std::{
@@ -20,6 +21,8 @@ use ureq::{
     http::{Request, Response},
 };
 use url::Url;
+
+pub use edit::ObjectEdit;
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Connection {
@@ -50,7 +53,7 @@ pub struct Credentials {
     pub token: String,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize)]
 pub struct Entry {
     pub key: String,
     pub kind: Kind,
@@ -74,14 +77,15 @@ impl Entry {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
     Bucket,
     Prefix,
     Object,
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize)]
 pub struct Page {
     pub entries: Vec<Entry>,
     pub next: Option<String>,
@@ -97,6 +101,19 @@ pub struct S3 {
 
 impl S3 {
     pub fn new(connection: Connection, credentials: Credentials) -> Result<Self> {
+        Self::new_with_host_gateway(connection, credentials, false)
+    }
+
+    #[cfg(feature = "web")]
+    pub fn new_for_web(connection: Connection, credentials: Credentials) -> Result<Self> {
+        Self::new_with_host_gateway(connection, credentials, true)
+    }
+
+    fn new_with_host_gateway(
+        mut connection: Connection,
+        credentials: Credentials,
+        allow_host_gateway: bool,
+    ) -> Result<Self> {
         ensure!(
             connection
                 .region
@@ -120,15 +137,21 @@ impl S3 {
                 && endpoint.path() == "/",
             "Use an endpoint like https://s3.example.com, with no bucket, credentials or path."
         );
+        let host_gateway =
+            allow_host_gateway && endpoint.host_str() == Some("host.docker.internal");
         ensure!(
             endpoint.scheme() == "https"
                 || (endpoint.scheme() == "http"
-                    && matches!(
-                        endpoint.host_str(),
-                        Some("127.0.0.1" | "[::1]" | "localhost")
-                    )),
-            "Use HTTPS for remote endpoints. HTTP is available for localhost."
+                    && (host_gateway
+                        || matches!(
+                            endpoint.host_str(),
+                            Some("127.0.0.1" | "[::1]" | "localhost")
+                        ))),
+            "Use HTTPS for remote endpoints. HTTP is available for local endpoints."
         );
+        if host_gateway {
+            connection.path_style = true;
+        }
         ensure!(
             !connection.access_key.is_empty()
                 && connection
@@ -229,7 +252,22 @@ impl S3 {
         }
         for item in result.contents {
             let key = decode(item.key)?;
-            if key != prefix || item.size != 0 {
+            if key == prefix && item.size == 0 {
+                continue;
+            }
+            if item.size == 0 && key.ends_with('/') {
+                if !entries
+                    .iter()
+                    .any(|entry| entry.kind == Kind::Prefix && entry.key == key)
+                {
+                    entries.push(Entry {
+                        key,
+                        kind: Kind::Prefix,
+                        size: 0,
+                        modified: String::new(),
+                    });
+                }
+            } else {
                 entries.push(Entry {
                     key,
                     kind: Kind::Object,
@@ -278,6 +316,24 @@ impl S3 {
             .take(limit as u64 + 1)
             .read_to_end(&mut bytes)?;
         Ok(bytes)
+    }
+
+    #[cfg(feature = "web")]
+    pub fn stream_object(
+        &self,
+        bucket: &str,
+        key: &str,
+        range: Option<&str>,
+    ) -> Result<Response<Body>> {
+        let headers = [("range", range.unwrap_or_default())];
+        self.request(
+            "GET",
+            Some(bucket),
+            key,
+            &[],
+            if range.is_some() { &headers } else { &[] },
+            None,
+        )
     }
 
     pub fn download(
@@ -747,11 +803,11 @@ struct CommonPrefix {
 }
 
 fn profile_path() -> Option<PathBuf> {
-    #[cfg(target_os = "macos")]
+    #[cfg(all(feature = "desktop", target_os = "macos"))]
     return std::env::var_os("HOME")
         .map(PathBuf::from)
         .map(|p| p.join("Library/Application Support/S3UI/connections.json"));
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(all(feature = "desktop", target_os = "macos")))]
     None
 }
 
@@ -784,14 +840,14 @@ pub fn save_connections(connections: &[Connection]) -> Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "desktop", target_os = "macos"))]
 pub fn read_credentials(id: &str) -> Result<Credentials> {
     let data = security_framework::passwords::get_generic_password("S3UI S3 connection", id)
         .context("Could not load credentials from the macOS Keychain. Edit the connection to enter them again.")?;
     Ok(serde_json::from_slice(&data)?)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "desktop", target_os = "macos"))]
 pub fn save_credentials(id: &str, credentials: &Credentials) -> Result<()> {
     security_framework::passwords::set_generic_password(
         "S3UI S3 connection",
@@ -801,22 +857,22 @@ pub fn save_credentials(id: &str, credentials: &Credentials) -> Result<()> {
     .context("Could not save credentials to the macOS Keychain.")
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "desktop", target_os = "macos"))]
 pub fn remove_credentials(id: &str) {
     let _ = security_framework::passwords::delete_generic_password("S3UI S3 connection", id);
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(all(feature = "desktop", target_os = "macos")))]
 pub fn read_credentials(_: &str) -> Result<Credentials> {
     bail!("Re-enter credentials to connect.")
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(all(feature = "desktop", target_os = "macos")))]
 pub fn save_credentials(_: &str, _: &Credentials) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(all(feature = "desktop", target_os = "macos")))]
 pub fn remove_credentials(_: &str) {}
 
 pub fn format_date(raw: &str) -> String {

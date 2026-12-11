@@ -1,0 +1,225 @@
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+
+use super::*;
+use sha2::{Digest, Sha256};
+use ureq::unversioned::transport::set_handler_cb;
+
+fn fixture() {
+    fn mock(
+        pattern: &'static str,
+        status: u16,
+        body: &'static [u8],
+        check: impl Fn(&hyper::http::Request<()>) + Send + Sync + 'static,
+    ) {
+        set_handler_cb(
+            pattern,
+            status,
+            &[
+                ("Content-Length", &body.len().to_string()),
+                ("Connection", "close"),
+            ],
+            body,
+            check,
+        );
+    }
+
+    mock("web-test-bucket/?delimiter=", 200,
+        br#"<ListBucketResult><EncodingType>url</EncodingType><IsTruncated>false</IsTruncated><Contents><Key>data.csv</Key><Size>25</Size><LastModified>2026-01-02T03:04:05Z</LastModified></Contents></ListBucketResult>"#,
+        |req| assert_eq!(req.method(), "GET"));
+    mock(
+        "/web-test-bucket/data.csv",
+        200,
+        b"code;name\n001;Aurora\n",
+        |req| {
+            assert_eq!(req.method(), "GET");
+            assert!(req.headers().contains_key("authorization"));
+        },
+    );
+    mock("/web-test-bucket/notes.txt", 200, b"Notes\n", |req| {
+        assert_eq!(req.method(), "GET");
+    });
+    mock("/web-test-bucket/new%20file.txt", 200, b"", |req| {
+        assert_eq!(req.method(), "PUT");
+        assert_eq!(req.headers()["content-length"], "10");
+        assert_eq!(req.headers()["if-none-match"], "*");
+        assert_eq!(
+            req.headers()["x-amz-content-sha256"],
+            format!("{:x}", Sha256::digest(b"hello, S3!"))
+        );
+    });
+    mock("/web-test-bucket/to-remove.txt", 204, b"", |req| {
+        assert_eq!(req.method(), "DELETE")
+    });
+    set_handler_cb(
+        "/web-test-bucket/range.pdf",
+        206,
+        &[
+            ("Content-Range", "bytes 0-3/7"),
+            ("Content-Length", "4"),
+            ("Connection", "close"),
+        ],
+        b"%PDF",
+        |req| assert_eq!(req.headers()["range"], "bytes=0-3"),
+    );
+}
+
+async fn send(app: &Arc<App>, method: Method, path: &str, body: impl Into<Bytes>) -> Reply {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::HOST, "127.0.0.1:8080")
+        .header("x-s3ui", "1")
+        .body(Full::new(body.into()))
+        .unwrap();
+    handle(app.clone(), request).await
+}
+
+async fn payload(reply: Reply) -> serde_json::Value {
+    let status = reply.status();
+    let data = reply.into_body().collect().await.unwrap().to_bytes();
+    assert!(
+        status.is_success(),
+        "{status} {}",
+        String::from_utf8_lossy(&data)
+    );
+    serde_json::from_slice(&data).unwrap()
+}
+
+#[test]
+fn web_workflow_persists_connections_and_transfers_objects() -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .max_blocking_threads(1)
+        .on_thread_start(fixture)
+        .enable_all()
+        .build()?;
+    let directory = tempfile::tempdir()?;
+    runtime.block_on(async {
+        let settings = Settings::fixture(Some(directory.path().to_owned()));
+        let app = Arc::new(App::new(settings.clone())?);
+        let create = json!({
+            "name": "Web fixture", "endpoint": "http://127.0.0.1", "region": "us-east-1",
+            "bucket": "web-test-bucket", "access_key": "test-key", "secret": "synthetic-secret", "path_style": true
+        });
+        let saved = payload(send(&app, Method::POST, "/api/connections", create.to_string()).await).await;
+        assert!(saved.get("secret").is_none());
+        let id = saved["id"].as_str().unwrap();
+        let reloaded = Arc::new(App::new(settings)?);
+        #[cfg(unix)]
+        assert_eq!(std::fs::metadata(directory.path().join("connections.json"))?.permissions().mode() & 0o777, 0o600);
+        let target = format!("?id={id}&bucket=web-test-bucket");
+        let listing = payload(send(&reloaded, Method::GET, &format!("/api/list{target}"), "").await).await;
+        assert_eq!(listing["entries"][0]["key"], "data.csv");
+
+        let grid = payload(send(&reloaded, Method::GET, &format!("/api/contents{target}&key=data.csv"), "").await).await;
+        assert_eq!(grid["sheets"][0]["headers"][0], "code");
+        assert_eq!(grid["sheets"][0]["rows"][0][0], "001");
+
+        let download = send(&reloaded, Method::GET, &format!("/api/download{target}&key=data.csv"), "").await;
+        assert_eq!(download.status(), StatusCode::OK);
+        assert!(download.headers()[header::CONTENT_DISPOSITION].to_str()?.starts_with("attachment"));
+        assert_eq!(download.into_body().collect().await?.to_bytes(), b"code;name\n001;Aurora\n".as_slice());
+
+        let selection = json!({"id": id, "bucket": "web-test-bucket", "keys": ["data.csv", "notes.txt"]});
+        let prepared = payload(send(&reloaded, Method::POST, "/api/download-selection", selection.to_string()).await).await;
+        let ticket = prepared["ticket"].as_str().unwrap();
+        let progress_path = format!("/api/download-progress?ticket={ticket}");
+        let progress = payload(send(&reloaded, Method::GET, &progress_path, "").await).await;
+        assert_eq!(progress["status"], "pending");
+        let request = Request::builder()
+            .uri(format!("/api/download-selection?ticket={ticket}"))
+            .header(header::HOST, "127.0.0.1:8080")
+            .body(Full::new(Bytes::new()))?;
+        let archive = handle(reloaded.clone(), request).await;
+        assert_eq!(archive.status(), StatusCode::OK);
+        assert_eq!(archive.headers()[header::CONTENT_TYPE], "application/zip");
+        let archive = async_zip::base::read::mem::ZipFileReader::new(
+            archive.into_body().collect().await?.to_bytes().to_vec(),
+        ).await?;
+        assert_eq!(archive.file().entries().len(), 2);
+        let files = [("data.csv", b"code;name\n001;Aurora\n".as_slice()), ("notes.txt", b"Notes\n".as_slice())];
+        for (index, (name, contents)) in files.into_iter().enumerate() {
+            assert_eq!(archive.file().entries()[index].filename().as_str()?, name);
+            let mut reader = archive.reader_with_entry(index).await?;
+            let mut bytes = Vec::new();
+            reader.read_to_end_checked(&mut bytes).await?;
+            assert_eq!(bytes, contents);
+        }
+        let progress = payload(send(&reloaded, Method::GET, &progress_path, "").await).await;
+        assert_eq!(progress["status"], "done");
+        assert_eq!(progress["bytes"], files.iter().map(|(_, contents)| contents.len()).sum::<usize>());
+        let reused = send(&reloaded, Method::GET, &format!("/api/download-selection?ticket={ticket}"), "").await;
+        assert_eq!(reused.status(), StatusCode::CONFLICT);
+
+        let upload = payload(send(&reloaded, Method::PUT, &format!("/api/upload{target}&key=new+file.txt"), "hello, S3!").await).await;
+        assert_eq!(upload["size"], 10);
+
+        let delete = payload(send(&reloaded, Method::POST, &format!("/api/delete{target}"), r#"["to-remove.txt"]"#).await).await;
+        assert_eq!(delete["deleted"][0], "to-remove.txt");
+
+        let preview = Request::builder().uri(format!("/api/preview{target}&key=range.pdf"))
+            .header(header::HOST, "localhost").header(header::RANGE, "bytes=0-3")
+            .body(Full::new(Bytes::new()))?;
+        let reply = handle(reloaded.clone(), preview).await;
+        assert_eq!(reply.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(reply.headers()[header::CONTENT_RANGE], "bytes 0-3/7");
+        assert_eq!(reply.headers()[header::CONTENT_TYPE], "application/pdf");
+        assert_eq!(reply.into_body().collect().await?.to_bytes(), b"%PDF".as_slice());
+
+        let wrong_bucket = send(&reloaded, Method::GET, &format!("/api/list?id={id}&bucket=other-bucket"), "").await;
+        assert_eq!(wrong_bucket.status(), StatusCode::FORBIDDEN);
+        Ok(())
+    })
+}
+
+#[tokio::test]
+async fn web_rejects_unconfigured_hosts_and_cross_site_api_calls() -> Result<()> {
+    let app = Arc::new(App::new(Settings::fixture(None))?);
+    for (host, site) in [
+        ("unconfigured.example", "same-origin"),
+        ("localhost", "cross-site"),
+    ] {
+        let request = Request::builder()
+            .uri("/api/connections")
+            .header(header::HOST, host)
+            .header("x-s3ui", "1")
+            .header("sec-fetch-site", site)
+            .body(Full::new(Bytes::new()))?;
+        assert_eq!(
+            handle(app.clone(), request).await.status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    let missing_header = Request::builder()
+        .uri("/api/connections")
+        .header(header::HOST, "localhost")
+        .body(Full::new(Bytes::new()))?;
+    assert_eq!(
+        handle(app, missing_header).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_reload_version_is_only_exposed_in_dev_mode() -> Result<()> {
+    let mut app = App::new(Settings::fixture(None))?;
+    let version = "fixture-build-version";
+    app.live_reload = Some(version.into());
+    let app = Arc::new(app);
+    let page = send(&app, Method::GET, "/", "").await;
+    let body = page.into_body().collect().await?.to_bytes();
+    assert!(
+        std::str::from_utf8(&body)?
+            .contains(r#"name="s3ui-live-reload" content="fixture-build-version""#)
+    );
+    let reply = send(&app, Method::GET, "/__dev/version", "").await;
+    assert_eq!(reply.into_body().collect().await?.to_bytes(), version);
+
+    let mut app = App::new(Settings::fixture(None))?;
+    app.live_reload = None;
+    let reply = send(&Arc::new(app), Method::GET, "/__dev/version", "").await;
+    assert_eq!(reply.status(), StatusCode::NOT_FOUND);
+    Ok(())
+}

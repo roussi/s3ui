@@ -201,33 +201,104 @@ impl S3 {
                 metadata.len() == size && metadata.modified().ok() == initial_modified,
                 "The local file changed during the multipart upload."
             );
-            let body = quick_xml::se::to_string(&CompleteRequest { parts })?.into_bytes();
-            let hash = format!("{:x}", Sha256::digest(&body));
-            let mut reader = Cursor::new(&body);
-            let complete = self.request(
-                "POST",
-                Some(bucket),
-                key,
-                &[("uploadId", upload_id)],
-                &[("if-none-match", "*")],
-                Some(SignedBody {
-                    hash: &hash,
-                    length: body.len() as u64,
-                    body: SendBody::from_reader(&mut reader),
-                    content_type: "application/xml",
-                }),
-            )?;
-            let result: CompleteResult = xml(complete)?;
-            if let Some(code) = result.code {
-                bail!("S3 could not complete the multipart upload ({code}).");
-            }
-            ensure!(
-                result.etag.is_some_and(|etag| !etag.is_empty()),
-                "S3 did not confirm multipart completion."
-            );
+            self.complete_parts(bucket, key, upload_id, parts)?;
             Ok(size)
         })();
 
+        self.abort_parts_on_failure(bucket, key, upload_id, result)
+            .map(Some)
+    }
+
+    pub(super) fn copy_parts(
+        &self,
+        bucket: &str,
+        key: &str,
+        source: &str,
+        etag: &str,
+        size: u64,
+        headers: &[(&str, &str)],
+    ) -> Result<()> {
+        let response =
+            self.request("POST", Some(bucket), key, &[("uploads", "")], headers, None)?;
+        let upload: InitiatedUpload = xml(response)?;
+        ensure!(
+            !upload.upload_id.is_empty(),
+            "S3 returned an empty multipart upload ID."
+        );
+        let upload_id = upload.upload_id.as_str();
+        let part_size = size.div_ceil(10_000).max(128 * 1024 * 1024);
+        let count = size.div_ceil(part_size) as usize;
+        let result = run_parts(count, |index| {
+            let first = index as u64 * part_size;
+            let last = (first + part_size).min(size) - 1;
+            let range = format!("bytes={first}-{last}");
+            let number = index + 1;
+            let number_text = number.to_string();
+            let tag = retry_part(|| {
+                let part = self.request(
+                    "PUT",
+                    Some(bucket),
+                    key,
+                    &[("partNumber", &number_text), ("uploadId", upload_id)],
+                    &[
+                        ("x-amz-copy-source", source),
+                        ("x-amz-copy-source-if-match", etag),
+                        ("x-amz-copy-source-range", &range),
+                    ],
+                    None,
+                )?;
+                edit::copied_etag(part)
+            })?;
+            Ok(CompletedPart {
+                etag: tag,
+                part_number: number,
+            })
+        })
+        .and_then(|parts| self.complete_parts(bucket, key, upload_id, parts));
+        self.abort_parts_on_failure(bucket, key, upload_id, result)
+    }
+
+    fn complete_parts(
+        &self,
+        bucket: &str,
+        key: &str,
+        upload_id: &str,
+        parts: Vec<CompletedPart>,
+    ) -> Result<()> {
+        let body = quick_xml::se::to_string(&CompleteRequest { parts })?.into_bytes();
+        let hash = format!("{:x}", Sha256::digest(&body));
+        let mut reader = Cursor::new(&body);
+        let complete = self.request(
+            "POST",
+            Some(bucket),
+            key,
+            &[("uploadId", upload_id)],
+            &[("if-none-match", "*")],
+            Some(SignedBody {
+                hash: &hash,
+                length: body.len() as u64,
+                body: SendBody::from_reader(&mut reader),
+                content_type: "application/xml",
+            }),
+        )?;
+        let result: CompleteResult = xml(complete)?;
+        if let Some(code) = result.code {
+            bail!("S3 could not complete the multipart upload ({code}).");
+        }
+        ensure!(
+            result.etag.is_some_and(|etag| !etag.is_empty()),
+            "S3 did not confirm multipart completion."
+        );
+        Ok(())
+    }
+
+    fn abort_parts_on_failure<T>(
+        &self,
+        bucket: &str,
+        key: &str,
+        upload_id: &str,
+        result: Result<T>,
+    ) -> Result<T> {
         if result.is_err() {
             let abort = self.request(
                 "DELETE",
@@ -240,12 +311,12 @@ impl S3 {
             if let Err(abort) = abort
                 && !status_is(&abort, &[404])
             {
-                return result.map(Some).context(format!(
+                return result.context(format!(
                     "Could not abort the incomplete multipart upload ({abort})."
                 ));
             }
         }
-        result.map(Some)
+        result
     }
 }
 

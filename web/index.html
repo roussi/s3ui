@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>S3UI</title>
+  <link rel="stylesheet" href="/app.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <div class="workspace">
+    <aside class="sidebar" id="connections-sidebar">
+      <div class="brand"><span class="brand-mark" data-icon="blocks"></span><div><strong>S3UI</strong><span>Object storage</span></div></div>
+      <button id="upload" class="button primary wide" disabled><span data-icon="arrow-up-from-line"></span>Upload files</button>
+      <input id="upload-input" type="file" multiple hidden>
+      <h2 class="section-label">Connections</h2>
+      <nav id="connections" aria-label="Connections"></nav>
+      <button id="add" class="button add"><span data-icon="plus"></span>Add connection</button>
+    </aside>
+    <main>
+      <header class="toolbar">
+        <button id="sidebar-toggle" class="icon-button" aria-label="Toggle connections" aria-expanded="true" aria-controls="connections-sidebar" title="Toggle connections"><span data-icon="panel-left"></span></button>
+        <div class="navigation">
+          <button id="back" class="icon-button" aria-label="Go back" title="Go back" disabled><span data-icon="chevron-left"></span></button>
+          <button id="up" class="icon-button" aria-label="Go up" title="Go up" disabled><span data-icon="arrow-up"></span></button>
+          <button id="refresh" class="icon-button" aria-label="Refresh" title="Refresh" disabled><span data-icon="refresh-bold"></span></button>
+        </div>
+        <nav id="breadcrumbs" class="breadcrumbs" aria-label="Location"></nav>
+        <label class="search"><span data-icon="search"></span><input id="filter" type="search" aria-label="Filter items" placeholder="Filter items" disabled></label>
+        <div class="view-mode" role="group" aria-label="View mode">
+          <button id="list-view" class="icon-button selected" aria-pressed="true" aria-label="List view" title="List view"><span data-icon="list"></span></button>
+          <button id="grid-view" class="icon-button" aria-pressed="false" aria-label="Icon view" title="Icon view"><span data-icon="layout-grid"></span></button>
+        </div>
+        <button id="inspect" class="icon-button selected" aria-label="Toggle details" title="Toggle details" aria-pressed="true"><span data-icon="panel-right"></span></button>
+      </header>
+      <div class="main-body">
+        <section class="listing" aria-label="Objects">
+          <div class="heading" id="heading" hidden>
+            <div class="location"><h1 id="location"></h1><div id="subtitle" class="location-summary"></div></div>
+            <div class="actions">
+              <button id="delete" class="button danger quiet" hidden><span data-icon="trash"></span>Delete</button>
+              <button id="download" class="button outline" type="button" hidden><span data-icon="arrow-down-to-line"></span>Download</button>
+              <button id="new-folder" class="button secondary" type="button" hidden><span data-icon="folder-plus"></span>New folder</button>
+            </div>
+          </div>
+          <div id="listing-content" class="listing-content"></div>
+        </section>
+        <aside id="details" class="details" aria-label="Details" hidden></aside>
+      </div>
+      <footer class="statusline"><span id="status" role="status">Ready</span><span id="endpoint-status" hidden><span data-icon="database"></span>S3 connection</span></footer>
+    </main>
+  </div>
+  <section id="transfers" class="transfers" aria-label="Transfers" hidden></section>
+  <div id="notice" class="notice" role="status" hidden></div>
+
+  <dialog id="connection-dialog" class="connection-dialog">
+    <form id="connection-form">
+      <header class="dialog-header"><h2 id="connection-title">Add connection</h2><button type="button" class="icon-button" data-close aria-label="Close connection"><span data-icon="x"></span></button></header>
+      <div class="form-content">
+        <p id="connection-error" class="error" role="alert" hidden></p>
+        <label>Name<input name="name" required maxlength="100" placeholder="My storage"></label>
+        <label>Endpoint <span class="optional">Optional for AWS</span><input name="endpoint" placeholder="https://s3.example.com" aria-describedby="endpoint-help"><span id="endpoint-help" class="endpoint-help muted">In Docker, use <code>host.docker.internal</code> for a service running on your machine.</span></label>
+        <div class="form-row">
+          <label>Region<input name="region" required placeholder="us-east-1" value="us-east-1"></label>
+          <label>Bucket <span class="optional">Optional</span><input name="bucket" placeholder="my-bucket"></label>
+        </div>
+        <label>Access key ID<input name="access_key" required autocomplete="off"></label>
+        <label>Secret access key<input name="secret" type="password" autocomplete="new-password"></label>
+        <label>Session token <span class="optional">Optional</span><input name="token" type="password" autocomplete="new-password"></label>
+        <label class="check-label"><input name="path_style" type="checkbox">Use path-style URLs</label>
+      </div>
+      <footer class="dialog-footer"><button id="remove-connection" type="button" class="button danger quiet" hidden>Remove connection</button><button type="button" class="button secondary" data-close>Cancel</button><button id="save-connection" class="button primary" type="submit">Save connection</button></footer>
+    </form>
+  </dialog>
+
+  <dialog id="name-dialog" class="confirm-dialog">
+    <form id="name-form">
+      <header class="dialog-header"><h2 id="name-title"></h2><button type="button" class="icon-button" data-close aria-label="Close dialog"><span data-icon="x"></span></button></header>
+      <div class="form-content">
+        <label><span id="name-label"></span><input id="object-name" required maxlength="1024" autocomplete="off"></label>
+        <p id="name-error" class="error" role="alert" hidden></p>
+      </div>
+      <footer class="dialog-footer"><button type="button" class="button secondary" data-close>Cancel</button><button id="name-submit" type="submit" class="button primary"></button></footer>
+    </form>
+  </dialog>
+
+  <dialog id="delete-dialog" class="confirm-dialog">
+    <header class="dialog-header"><h2 id="delete-title"></h2><button type="button" class="icon-button" data-close aria-label="Close confirmation"><span data-icon="x"></span></button></header>
+    <div class="confirm-body"><p id="delete-summary"></p><code id="delete-path"></code></div>
+    <footer class="dialog-footer"><button type="button" class="button secondary" data-close>Cancel</button><button id="confirm-delete" type="button" class="button destructive"></button></footer>
+  </dialog>
+
+  <dialog id="preview-dialog" class="preview-dialog">
+    <header class="dialog-header">
+      <div class="preview-title"><span data-icon="file"></span><h2 id="preview-name"></h2><span id="preview-size"></span></div>
+      <button id="preview-download" type="button" class="button secondary"><span data-icon="arrow-down-to-line"></span>Download</button>
+      <button class="icon-button" data-close aria-label="Close preview"><span data-icon="x"></span></button>
+    </header>
+    <div id="preview-tools" class="preview-tools" hidden>
+      <label class="search"><span data-icon="search"></span><input id="find" type="search" aria-label="Find in file" placeholder="Find in file"></label>
+      <span id="find-status" role="status"></span>
+      <button id="find-prev" class="icon-button" aria-label="Previous match"><span data-icon="chevron-up"></span></button>
+      <button id="find-next" class="icon-button" aria-label="Next match"><span data-icon="chevron-down"></span></button>
+    </div>
+    <div id="preview-content" class="preview-content"></div>
+    <footer id="preview-footer" class="preview-footer" hidden></footer>
+  </dialog>
+</body>
+</html>

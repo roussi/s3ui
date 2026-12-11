@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Rebuild S3UI on save and replace the running app after successful builds."""
 
+import errno
 import json
 import os
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -15,9 +17,9 @@ WATCH_DIRS = ("src", "assets", ".cargo")
 WATCH_FILES = ("Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain", "rust-toolchain.toml")
 
 
-def snapshot():
+def snapshot(watch_dirs):
     paths = [ROOT / name for name in WATCH_FILES]
-    for name in WATCH_DIRS:
+    for name in watch_dirs:
         paths.extend(path for path in (ROOT / name).rglob("*") if path.is_file())
 
     files = {}
@@ -47,9 +49,9 @@ def stop(process):
         process.wait()
 
 
-def build(cargo):
+def build(cargo, binary, features):
     process = subprocess.Popen(
-        [cargo, "build", "--locked", "--bin", "s3ui", "--message-format=json-render-diagnostics"],
+        [cargo, "build", "--locked", "--bin", binary, *features, "--message-format=json-render-diagnostics"],
         cwd=ROOT,
         start_new_session=True,
         stdout=subprocess.PIPE,
@@ -74,26 +76,50 @@ def build(cargo):
         stop(process)
 
 
-def watch(cargo):
+def web_dev_bind():
+    host = "127.0.0.1"
+    for port in (*range(8081, 8091), 0):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            try:
+                listener.bind((host, port))
+            except OSError as error:
+                if error.errno == errno.EADDRINUSE and port:
+                    continue
+                raise
+            return f"{host}:{listener.getsockname()[1]}"
+
+
+def watch(cargo, web=False):
+    binary = "s3ui-web" if web else "s3ui"
+    label = "S3UI Web" if web else "S3UI"
+    features = ["--no-default-features", "--features", "web"] if web else []
+    watch_dirs = ("src", "web", ".cargo") if web else WATCH_DIRS
+    env = os.environ.copy()
+    if web:
+        if "S3UI_BIND" not in env:
+            env["S3UI_BIND"] = web_dev_bind()
+        env.setdefault("S3UI_DATA_DIR", str(ROOT / "target/web-dev-data"))
+        env["S3UI_LIVE_RELOAD"] = "1"
+        print(f"Development URL: http://{env['S3UI_BIND']}", flush=True)
     app = None
     try:
-        print("Watching S3UI for changes. Press Ctrl-C to stop.", flush=True)
+        print(f"Watching {label} for changes. Press Ctrl-C to stop.", flush=True)
         previous = None
         while True:
-            current = snapshot()
+            current = snapshot(watch_dirs)
             if current == previous:
                 time.sleep(0.35)
                 continue
 
             previous = current
-            executable = build(cargo)
+            executable = build(cargo, binary, features)
             if executable is None:
                 print("Build failed. Waiting for changes.", flush=True)
                 continue
 
             stop(app)
-            print("Launching S3UI…", flush=True)
-            app = subprocess.Popen([executable], cwd=ROOT, start_new_session=True)
+            print(f"Launching {label}…", flush=True)
+            app = subprocess.Popen([executable], cwd=ROOT, env=env, start_new_session=True)
     finally:
         stop(app)
 
@@ -105,7 +131,7 @@ def interrupt(_signum, _frame):
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, interrupt)
     try:
-        watch(sys.argv[1] if len(sys.argv) > 1 else "cargo")
+        watch(sys.argv[1] if len(sys.argv) > 1 else "cargo", "--web" in sys.argv[2:])
     except KeyboardInterrupt:
         print("\nStopped live reload.")
     except OSError as error:

@@ -2,7 +2,9 @@ fn main() {
     println!("cargo:rerun-if-changed=assets");
     println!("cargo:rerun-if-changed=src/preview_pdf.c");
     println!("cargo:rerun-if-changed=src/preview_pdf_find.m");
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+    if std::env::var_os("CARGO_FEATURE_DESKTOP").is_some()
+        && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
+    {
         cc::Build::new()
             .file("src/preview_pdf.c")
             .compile("s3ui_pdf");

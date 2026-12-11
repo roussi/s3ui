@@ -1,0 +1,14 @@
+services:
+  s3ui:
+    image: s3ui-web:local
+    build: .
+    ports:
+      - "127.0.0.1:${S3UI_PORT:-8080}:8080"
+    volumes:
+      - s3ui-data:/data
+    environment:
+      S3UI_PASSWORD: "${S3UI_PASSWORD:-}"
+      S3UI_HOST: "${S3UI_HOST:-}"
+
+volumes:
+  s3ui-data:

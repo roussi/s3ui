@@ -1,4 +1,5 @@
 mod batch;
+mod edit;
 mod preview;
 mod transfers;
 mod view;
@@ -696,17 +697,6 @@ impl Explorer {
         });
         self.copied_path = Some((path, reset));
         cx.notify();
-    }
-
-    fn download(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let Some(entry) = self
-            .selected_entry()
-            .filter(|e| e.kind == Kind::Object)
-            .cloned()
-        else {
-            return;
-        };
-        self.download_one(entry, cx);
     }
 
     fn download_one(&mut self, entry: Entry, cx: &mut Context<Self>) {

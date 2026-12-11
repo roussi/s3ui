@@ -3,23 +3,39 @@ name = "s3ui"
 version = "0.1.0"
 edition = "2024"
 publish = false
+default-run = "s3ui"
+
+[features]
+default = ["desktop"]
+desktop = ["dep:futures-channel", "dep:gpui", "dep:gpui-component", "dep:image", "dep:rust-embed", "dep:security-framework"]
+web = ["dep:base64", "dep:bytes", "dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:subtle", "dep:tokio", "dep:tokio-stream"]
+
+[[bin]]
+name = "s3ui"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+[[bin]]
+name = "s3ui-web"
+path = "src/web/main.rs"
+required-features = ["web"]
 
 [dependencies]
 anyhow = "1"
 async_zip = { version = "0.0.17", features = ["deflate"] }
 chrono = "0.4"
 csv = "1.4.0"
-futures-channel = "0.3"
+futures-channel = { version = "0.3", optional = true }
 futures-lite = "2.6.1"
-gpui = { version = "0.2.2", features = ["runtime_shaders"] }
-gpui-component = "0.5.1"
+gpui = { version = "0.2.2", features = ["runtime_shaders"], optional = true }
+gpui-component = { version = "0.5.1", optional = true }
 hmac = "0.12"
-image = { version = "0.25", default-features = false }
+image = { version = "0.25", default-features = false, optional = true }
 mime_guess = "2"
 percent-encoding = "2"
 quick-xml = { version = "0.42", features = ["serialize"] }
-rust-embed = { version = "8", features = ["debug-embed"] }
-serde = { version = "1", features = ["derive"] }
+rust-embed = { version = "8", features = ["debug-embed"], optional = true }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 sha2 = "0.10"
 tempfile = "3"
@@ -27,8 +43,17 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 
+base64 = { version = "0.22", optional = true }
+bytes = { version = "1", optional = true }
+http-body-util = { version = "0.1", optional = true }
+hyper = { version = "1", features = ["server", "http1"], optional = true }
+hyper-util = { version = "0.1", features = ["tokio"], optional = true }
+subtle = { version = "2", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "sync", "time"], optional = true }
+tokio-stream = { version = "0.1", optional = true }
+
 [target.'cfg(target_os = "macos")'.dependencies]
-security-framework = "3"
+security-framework = { version = "3", optional = true }
 
 [build-dependencies]
 cc = "1"

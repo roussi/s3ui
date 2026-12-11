@@ -30,6 +30,11 @@ const SIDEBAR_TOGGLE_SIZE: f32 = 28.;
 const SIDEBAR_TOGGLE_MARGIN: f32 = 12.;
 const MACOS_TRAFFIC_LIGHTS_WIDTH: f32 = 88.;
 const SIDEBAR_TRANSITION_DURATION: Duration = Duration::from_millis(220);
+const ACTIONS_COLUMN_WIDTH: f32 = 88.;
+
+fn inspector_width(compact: bool) -> f32 {
+    if compact { 190. } else { 232. }
+}
 
 impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -43,6 +48,13 @@ impl Render for Explorer {
         }
         let sidebar_width = if compact { 192. } else { 228. };
         let visible_sidebar_width = sidebar_width * sidebar_progress;
+        let details_width = if self.inspector {
+            inspector_width(compact)
+        } else {
+            0.
+        };
+        let compact_table =
+            window.viewport_size().width - px(visible_sidebar_width + details_width) < px(650.);
         let collapsed_toggle_left = if cfg!(target_os = "macos") && !window.is_fullscreen() {
             MACOS_TRAFFIC_LIGHTS_WIDTH
         } else {
@@ -64,7 +76,7 @@ impl Render for Explorer {
                 .child(self.connection_form(form, cx))
                 .into_any_element(),
             None => self
-                .workspace(compact, toolbar_inset, cx)
+                .workspace(compact, compact_table, toolbar_inset, cx)
                 .into_any_element(),
         };
         div()
@@ -423,7 +435,13 @@ impl Explorer {
             )
     }
 
-    fn workspace(&self, compact: bool, toolbar_inset: Pixels, cx: &Context<Self>) -> Stateful<Div> {
+    fn workspace(
+        &self,
+        compact: bool,
+        compact_table: bool,
+        toolbar_inset: Pixels,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let selected = self.selected_entry();
         let loc = self.location.clone();
         let demo = self.active.is_none();
@@ -483,10 +501,12 @@ impl Explorer {
                                         .child(div().truncate().text_size(px(27.)).font_weight(FontWeight::SEMIBOLD).child(title))
                                         .child(self.selection_summary(details, checked, cx)))
                                     .child(div().flex().flex_shrink_0().items_center().gap_2()
-                                        .when(checked > 0, |d| d.child(self.delete_button(cx)))
-                                        .child(self.download_button(selected, checked, cx))),
+                                        .when(checked > 1, |d| d
+                                            .child(self.delete_button(checked, cx))
+                                            .child(self.download_button(checked, cx)))
+                                        .when(!demo && loc.bucket.is_some(), |d| d.child(self.new_folder_button(cx)))),
                             )
-                            .when(!self.grid || loc.bucket.is_some(), |d| d.child(self.table_header(compact, visible_file_count, cx)))
+                            .when(!self.grid || loc.bucket.is_some(), |d| d.child(self.table_header(compact_table, visible_file_count, cx)))
                             .child(
                                 div().id("items").flex_1().min_h_0().overflow_y_scroll()
                                     .track_scroll(&self.scroll)
@@ -512,9 +532,9 @@ impl Explorer {
                                     .when(!entries.is_empty(), |d| {
                                         if self.grid {
                                             d.child(div().flex().flex_wrap().gap_3().px_6().py_2()
-                                                .children(entries.iter().map(|e| self.entry(e, true, compact, cx))))
+                                                .children(entries.iter().map(|e| self.entry(e, true, compact_table, cx))))
                                         } else {
-                                            d.children(entries.iter().map(|e| self.entry(e, false, compact, cx)))
+                                            d.children(entries.iter().map(|e| self.entry(e, false, compact_table, cx)))
                                         }
                                     })
                                     .when(self.next.is_some(), |d| d.child(div().py_3().flex().justify_center()
@@ -716,38 +736,59 @@ impl Explorer {
                     })
             })
             .when(!self.grid, |header| {
-                header.children(
-                    columns
-                        .into_iter()
-                        .filter(|(sort, _, _)| !compact || *sort != Sort::Kind)
-                        .map(|(sort, name, width)| {
-                            let current = self.sort == sort;
-                            div()
-                                .id(name)
-                                .flex()
-                                .items_center()
-                                .h_full()
-                                .gap_1()
-                                .cursor_pointer()
-                                .text_size(px(11.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(if current { TEXT } else { MUTED }))
-                                .when(width == 0., |d| d.flex_1().min_w_0())
-                                .when(width != 0., |d| d.w(px(width)).flex_shrink_0())
-                                .child(name)
-                                .when(current, |d| {
-                                    d.child(icon(
-                                        if self.ascending {
-                                            "arrow-up"
-                                        } else {
-                                            "arrow-down"
-                                        },
-                                        11.,
-                                    ))
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| this.sort_by(sort, cx)))
-                        }),
-                )
+                header
+                    .children(
+                        columns
+                            .into_iter()
+                            .filter(|(sort, _, _)| {
+                                !compact
+                                    || (*sort != Sort::Kind
+                                        && (*sort != Sort::Modified
+                                            || self.location.bucket.is_none()))
+                            })
+                            .map(|(sort, name, width)| {
+                                let current = self.sort == sort;
+                                div()
+                                    .id(name)
+                                    .flex()
+                                    .items_center()
+                                    .h_full()
+                                    .gap_1()
+                                    .cursor_pointer()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(if current { TEXT } else { MUTED }))
+                                    .when(width == 0., |d| d.flex_1().min_w_0())
+                                    .when(width != 0., |d| d.w(px(width)).flex_shrink_0())
+                                    .child(name)
+                                    .when(current, |d| {
+                                        d.child(icon(
+                                            if self.ascending {
+                                                "arrow-up"
+                                            } else {
+                                                "arrow-down"
+                                            },
+                                            11.,
+                                        ))
+                                    })
+                                    .on_click(
+                                        cx.listener(move |this, _, _, cx| this.sort_by(sort, cx)),
+                                    )
+                            }),
+                    )
+                    .when(
+                        self.active.is_some() && self.location.bucket.is_some(),
+                        |header| {
+                            header.child(
+                                div()
+                                    .w(px(ACTIONS_COLUMN_WIDTH))
+                                    .flex_shrink_0()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(MUTED))
+                                    .child("Actions"),
+                            )
+                        },
+                    )
             })
     }
 
@@ -783,6 +824,9 @@ impl Explorer {
             }))
         });
         let highlighted = active || checked;
+        let actions =
+            (entry.kind == Kind::Object && self.active.is_some() && self.location.bucket.is_some())
+                .then(|| self.object_actions(entry, cx));
         let row = div()
             .id(SharedString::from(format!(
                 "entry-{}:{}",
@@ -797,7 +841,13 @@ impl Explorer {
         if grid {
             row.relative()
                 .w(px(136.))
-                .h(px(108.))
+                .h(px(
+                    if self.active.is_some() && self.location.bucket.is_some() {
+                        126.
+                    } else {
+                        108.
+                    },
+                ))
                 .px_2()
                 .gap_2()
                 .flex()
@@ -812,6 +862,7 @@ impl Explorer {
                 })
                 .child(marker)
                 .child(div().w_full().text_center().truncate().child(name))
+                .children(actions)
         } else {
             row.flex()
                 .items_center()
@@ -842,11 +893,81 @@ impl Explorer {
                     },
                     if compact { 77. } else { 105. },
                 ))
-                .child(table_value(
-                    storage::format_date(&entry.modified),
-                    if compact { 99. } else { 132. },
-                ))
+                .when(!compact || self.location.bucket.is_none(), |row| {
+                    row.child(table_value(
+                        storage::format_date(&entry.modified),
+                        if compact { 99. } else { 132. },
+                    ))
+                })
+                .when(
+                    self.active.is_some() && self.location.bucket.is_some(),
+                    |row| {
+                        row.child(
+                            div()
+                                .w(px(ACTIONS_COLUMN_WIDTH))
+                                .flex_shrink_0()
+                                .children(actions),
+                        )
+                    },
+                )
         }
+    }
+
+    fn object_actions(&self, entry: &Entry, cx: &Context<Self>) -> Div {
+        let rename = entry.clone();
+        let download = entry.clone();
+        let delete = entry.clone();
+        div()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .child(
+                icon_button("rename-file", "file-rename", "Rename file")
+                    .disabled(self.transferring() || entry.key.ends_with('/'))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.edit_object(Some(rename.clone()), window, cx);
+                    })),
+            )
+            .child(
+                icon_button("download-file", "arrow-down-to-line", "Download file")
+                    .disabled(self.deleting())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.download_one(download.clone(), cx);
+                    })),
+            )
+            .child(
+                icon_button("delete-file", "trash", "Delete file")
+                    .text_color(rgb(ERROR))
+                    .disabled(self.transferring())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.confirm_delete(vec![delete.clone()], window, cx);
+                    })),
+            )
+    }
+
+    fn new_folder_button(&self, cx: &Context<Self>) -> Button {
+        let disabled = self.deleting() || self.upload_target().is_none();
+        explorer_button(
+            "new-folder",
+            rgb(SELECTED).into(),
+            BLUE,
+            0xdbe8ff,
+            0xcddfff,
+            cx,
+        )
+        .h(px(36.))
+        .px_3()
+        .disabled(disabled)
+        .child(button_label(
+            "folder-plus",
+            "New folder",
+            if disabled { DISABLED_TEXT } else { BLUE },
+            FontWeight::SEMIBOLD,
+        ))
+        .on_click(cx.listener(|this, _, window, cx| this.edit_object(None, window, cx)))
     }
 
     fn selection_summary(&self, details: String, checked: usize, cx: &Context<Self>) -> Div {
@@ -881,7 +1002,7 @@ impl Explorer {
             })
     }
 
-    fn delete_button(&self, cx: &Context<Self>) -> Button {
+    fn delete_button(&self, checked: usize, cx: &Context<Self>) -> Button {
         let unavailable =
             self.active.is_none() || self.transferring() || self.upload_target().is_none();
         explorer_button(
@@ -897,25 +1018,23 @@ impl Explorer {
         .disabled(unavailable)
         .child(button_label(
             "trash",
-            "Delete",
+            format!("Delete ({checked})"),
             if unavailable { DISABLED_TEXT } else { ERROR },
             FontWeight::SEMIBOLD,
         ))
-        .on_click(cx.listener(|this, _, window, cx| this.confirm_delete(window, cx)))
+        .on_click(cx.listener(|this, _, window, cx| {
+            let entries = this.checked_entries(cx);
+            if entries.len() > 1 {
+                this.confirm_delete(entries, window, cx);
+            }
+        }))
     }
 
-    fn download_button(
-        &self,
-        selected: Option<&Entry>,
-        checked: usize,
-        cx: &Context<Self>,
-    ) -> Button {
+    fn download_button(&self, checked: usize, cx: &Context<Self>) -> Button {
         let unavailable = if self.active.is_none() {
             Some("Downloads are unavailable in the sample bucket")
         } else if self.deleting() {
             Some("Wait for deletion to finish")
-        } else if checked == 0 && !selected.is_some_and(|entry| entry.kind == Kind::Object) {
-            Some("Select a file to download")
         } else if self.upload_target().is_none() {
             Some("Connect to the bucket to download files")
         } else {
@@ -923,14 +1042,15 @@ impl Explorer {
         };
         explorer_button(
             "download",
-            rgb(BLUE).into(),
-            CANVAS,
-            BLUE_HOVER,
-            BLUE_PRESSED,
+            rgb(WASH).into(),
+            TEXT,
+            SIDEBAR_HOVER,
+            SIDEBAR_PRESSED,
             cx,
         )
         .h(px(34.))
         .px_3()
+        .border_color(rgb(LINE))
         .when_some(unavailable, |button, tip| {
             button
                 .disabled(true)
@@ -940,19 +1060,15 @@ impl Explorer {
         })
         .child(button_label(
             "arrow-down-to-line",
-            if checked > 1 {
-                format!("Download {checked}")
-            } else {
-                "Download".into()
-            },
+            format!("Download ({checked})"),
             if unavailable.is_some() {
                 DISABLED_TEXT
             } else {
-                CANVAS
+                TEXT
             },
             FontWeight::SEMIBOLD,
         ))
-        .on_click(cx.listener(|this, _, window, cx| this.download_selection(window, cx)))
+        .on_click(cx.listener(|this, _, _, cx| this.download_selection(cx)))
     }
 
     fn inspector(&self, selected: Option<&Entry>, compact: bool, cx: &Context<Self>) -> Div {
@@ -985,7 +1101,7 @@ impl Explorer {
             _ => String::new(),
         };
         div()
-            .w(px(if compact { 190. } else { 232. }))
+            .w(px(inspector_width(compact)))
             .h_full()
             .flex_shrink_0()
             .flex()
@@ -1254,6 +1370,8 @@ impl Explorer {
                     .child(
                         Checkbox::new("path-style")
                             .label("Use path-style URLs")
+                            .text_size(px(13.))
+                            .items_center()
                             .checked(form.path_style)
                             .disabled(form.saving)
                             .on_click(cx.listener(|this, checked, _, cx| {

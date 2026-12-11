@@ -24,6 +24,10 @@ const SIDEBAR_TOGGLE_MARGIN: f32 = 12.;
 const MACOS_TRAFFIC_LIGHTS_WIDTH: f32 = 88.;
 const SIDEBAR_TRANSITION_DURATION: Duration = Duration::from_millis(220);
 const PIN_ROW_HEIGHT: f32 = 42.;
+const PIN_SECTION_INSET: f32 = 12.;
+const PIN_BUTTON_SIZE: f32 = 40.;
+const PIN_REMOVE_SIZE: f32 = 26.;
+const PIN_REMOVE_MARGIN: f32 = 4.;
 const MAX_PIN_LIST_HEIGHT: f32 = 240.;
 const ACTIONS_COLUMN_WIDTH: f32 = 88.;
 
@@ -395,7 +399,7 @@ impl Explorer {
                             ),
                     ),
             )
-            .children(self.pinned_folders(blocked, pins_progress, max_pin_height, cx))
+            .children(self.pinned_folders(width, blocked, pins_progress, max_pin_height, cx))
             .child(
                 div()
                     .border_t_1()
@@ -434,6 +438,7 @@ impl Explorer {
 
     fn pinned_folders(
         &self,
+        sidebar_width: f32,
         blocked: bool,
         progress: f32,
         max_height: f32,
@@ -453,6 +458,11 @@ impl Explorer {
             return None;
         }
         let list_height = (pins.len() as f32 * PIN_ROW_HEIGHT).min(max_height);
+        let pin_row_width = sidebar_width - 1. - PIN_SECTION_INSET * 2.;
+        // GPUI centers button children and adds padding and a 1 px border on each side.
+        let open_button_inset = PIN_BUTTON_SIZE * 0.2 + 1.;
+        let pin_label_width =
+            pin_row_width - PIN_REMOVE_SIZE - PIN_REMOVE_MARGIN - open_button_inset * 2.;
         let rows_blocked = blocked || !self.pins_expanded;
         let chevron = if self.pins_expanded {
             "chevron-down"
@@ -461,7 +471,7 @@ impl Explorer {
         };
         Some(
             div()
-                .mx_3()
+                .mx(px(PIN_SECTION_INSET))
                 .flex()
                 .flex_col()
                 .flex_shrink_0()
@@ -558,13 +568,14 @@ impl Explorer {
                                                     .rounded(px(CONTROL_RADIUS))
                                                     .flex_1()
                                                     .min_w_0()
+                                                    .with_size(px(PIN_BUTTON_SIZE))
                                                     .h(px(PIN_ROW_HEIGHT))
-                                                    .px_2()
                                                     .disabled(rows_blocked)
                                                     .tooltip(address.clone())
                                                     .child(
                                                         div()
-                                                            .w_full()
+                                                            .w(px(pin_label_width))
+                                                            .flex_shrink_0()
                                                             .min_w_0()
                                                             .flex()
                                                             .items_center()
@@ -637,8 +648,8 @@ impl Explorer {
                                                         SIDEBAR_PRESSED,
                                                         cx,
                                                     )
-                                                    .size(px(26.))
-                                                    .mr_1()
+                                                    .size(px(PIN_REMOVE_SIZE))
+                                                    .mr(px(PIN_REMOVE_MARGIN))
                                                     .p_0()
                                                     .flex_shrink_0()
                                                     .disabled(rows_blocked)

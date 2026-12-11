@@ -48,6 +48,10 @@ fn apply(dark: bool, window: Option<&mut Window>, cx: &mut App) {
     let foreground = paint(cx, TEXT);
     let border = paint(cx, LINE);
     let muted = paint(cx, MUTED);
+    let wash = paint(cx, WASH);
+    let hover = paint(cx, SIDEBAR_HOVER);
+    let selected = paint(cx, SELECTED);
+    let pressed = paint(cx, SIDEBAR_PRESSED);
     let theme = Theme::global_mut(cx);
     theme.colors.primary = primary.into();
     theme.colors.primary_foreground = rgb(CANVAS).into();
@@ -59,6 +63,14 @@ fn apply(dark: bool, window: Option<&mut Window>, cx: &mut App) {
         theme.colors.popover_foreground = foreground.into();
         theme.colors.border = border.into();
         theme.colors.muted_foreground = muted.into();
+        theme.colors.accent = hover.into();
+        theme.colors.secondary = selected.into();
+        theme.colors.secondary_hover = pressed.into();
+        theme.colors.table = background.into();
+        theme.colors.table_head = wash.into();
+        theme.colors.table_even = wash.into();
+        theme.colors.table_hover = hover.into();
+        theme.colors.table_active = selected.into();
     }
 }
 
@@ -76,26 +88,26 @@ pub(crate) fn paint(cx: &App, light: u32) -> Rgba {
     }
     rgb(match light {
         // Canvas, chrome, text and borders.
-        CANVAS => 0x181a20,
-        WASH => 0x1e2128,
-        SIDE => 0x20232b,
-        SIDEBAR_HOVER | 0xeaf0f7 => 0x292f3b,
-        SIDEBAR_PRESSED => 0x303a4b,
-        LINE => 0x363d4a,
-        0xeff3f8 => 0x2b313c,
-        TEXT | 0x000000 => 0xedf1f8,
-        MUTED | 0x4a617f => 0xa9b5c8,
-        DISABLED_TEXT => 0x8c9aaf,
-        0x8798ad => 0x65748a,
-        // Accents and selected surfaces.
+        CANVAS => 0x111111,
+        WASH => 0x171717,
+        SIDE => 0x181818,
+        SIDEBAR_HOVER | 0xeaf0f7 => 0x232323,
+        SIDEBAR_PRESSED => 0x343434,
+        LINE => 0x303030,
+        0xeff3f8 => 0x282828,
+        TEXT | 0x000000 => 0xededed,
+        MUTED | 0x4a617f => 0xababab,
+        DISABLED_TEXT => 0x909090,
+        0x8798ad => 0x737373,
+        // Brand accents and neutral interaction surfaces.
         BLUE => 0xa7c2ff,
         BLUE_HOVER => 0x305cb3,
         BLUE_PRESSED => 0x294e9b,
-        SELECTED | 0xf0f6ff => 0x253756,
-        0xf1f6ff => 0x202c42,
-        0xcddcf0 | 0xcdddf6 | 0xcddfff => 0x364b6d,
-        0xdbe8ff => 0x2e4266,
-        0xb9cffb => 0x5778ab,
+        SELECTED | 0xf0f6ff => 0x2a2a2a,
+        0xf1f6ff => 0x232323,
+        0xcddcf0 | 0xcdddf6 | 0xcddfff => 0x393939,
+        0xdbe8ff => 0x343434,
+        0xb9cffb => 0x515151,
         // Statuses, file types and search highlights.
         ERROR | 0xa33b51 => 0xff9daf,
         0x8e2638 | 0x8e293a => 0x89263b,

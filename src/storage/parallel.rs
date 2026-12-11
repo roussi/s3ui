@@ -11,6 +11,14 @@ pub(super) const PARALLEL_THRESHOLD: u64 = 64 * 1024 * 1024;
 const PART_SIZE: u64 = 16 * 1024 * 1024;
 const PART_WORKERS: usize = 3;
 
+pub(super) struct MultipartCopy<'a> {
+    pub source: &'a str,
+    pub etag: &'a str,
+    pub size: u64,
+    pub headers: &'a [(&'a str, &'a str)],
+    pub protect_destination: bool,
+}
+
 impl S3 {
     pub(super) fn download_ranges(
         &self,
@@ -18,6 +26,7 @@ impl S3 {
         key: &str,
         destination: &Path,
         callback: impl FnMut(TransferUpdate) + Send,
+        cancellation: Option<&Cancellation>,
     ) -> Result<Option<u64>> {
         // A single GET stays the fallback for endpoints lacking a usable range capability.
         let head = match retry_part(|| self.request("HEAD", Some(bucket), key, &[], &[], None)) {
@@ -55,6 +64,7 @@ impl S3 {
             let range = format!("bytes={}-{}", part.offset, part.end());
             let expected = format!("bytes {}-{}/{size}", part.offset, part.end());
             retry_part(|| {
+                check_cancel(cancellation)?;
                 let response = self.request(
                     "GET",
                     Some(bucket),
@@ -95,7 +105,8 @@ impl S3 {
                 let mut body = response.into_body().into_reader();
                 let mut reader = ProgressReader::new((&mut body).take(part.length), |bytes| {
                     progress.update(index, bytes)
-                });
+                })
+                .cancellable(cancellation);
                 let received = io::copy(&mut reader, &mut output)?;
                 if received != part.length {
                     return Err(io::Error::new(
@@ -128,6 +139,7 @@ impl S3 {
         source: &mut File,
         size: u64,
         callback: impl FnMut(TransferUpdate) + Send,
+        cancellation: Option<&Cancellation>,
     ) -> Result<Option<u64>> {
         let initial_modified = source.metadata()?.modified().ok();
         let source = Mutex::new(source);
@@ -155,6 +167,7 @@ impl S3 {
 
         let result = (|| {
             let parts = run_parts(count, |index| {
+                check_cancel(cancellation)?;
                 let part = Part::new(index, size);
                 let number = index + 1;
                 let number_text = number.to_string();
@@ -168,8 +181,10 @@ impl S3 {
                 }
                 let hash = format!("{:x}", Sha256::digest(&bytes));
                 let tag = retry_part(|| {
+                    check_cancel(cancellation)?;
                     let mut stream =
-                        ProgressReader::new(bytes.as_slice(), |sent| progress.update(index, sent));
+                        ProgressReader::new(bytes.as_slice(), |sent| progress.update(index, sent))
+                            .cancellable(cancellation);
                     let response = self.request(
                         "PUT",
                         Some(bucket),
@@ -201,7 +216,8 @@ impl S3 {
                 metadata.len() == size && metadata.modified().ok() == initial_modified,
                 "The local file changed during the multipart upload."
             );
-            self.complete_parts(bucket, key, upload_id, parts)?;
+            check_cancel(cancellation)?;
+            self.complete_parts(bucket, key, upload_id, parts, true)?;
             Ok(size)
         })();
 
@@ -213,11 +229,15 @@ impl S3 {
         &self,
         bucket: &str,
         key: &str,
-        source: &str,
-        etag: &str,
-        size: u64,
-        headers: &[(&str, &str)],
+        copy: MultipartCopy<'_>,
     ) -> Result<()> {
+        let MultipartCopy {
+            source,
+            etag,
+            size,
+            headers,
+            protect_destination,
+        } = copy;
         let response =
             self.request("POST", Some(bucket), key, &[("uploads", "")], headers, None)?;
         let upload: InitiatedUpload = xml(response)?;
@@ -254,7 +274,7 @@ impl S3 {
                 part_number: number,
             })
         })
-        .and_then(|parts| self.complete_parts(bucket, key, upload_id, parts));
+        .and_then(|parts| self.complete_parts(bucket, key, upload_id, parts, protect_destination));
         self.abort_parts_on_failure(bucket, key, upload_id, result)
     }
 
@@ -264,16 +284,18 @@ impl S3 {
         key: &str,
         upload_id: &str,
         parts: Vec<CompletedPart>,
+        protect_destination: bool,
     ) -> Result<()> {
         let body = quick_xml::se::to_string(&CompleteRequest { parts })?.into_bytes();
         let hash = format!("{:x}", Sha256::digest(&body));
         let mut reader = Cursor::new(&body);
+        let headers = [("if-none-match", "*")];
         let complete = self.request(
             "POST",
             Some(bucket),
             key,
             &[("uploadId", upload_id)],
-            &[("if-none-match", "*")],
+            if protect_destination { &headers } else { &[] },
             Some(SignedBody {
                 hash: &hash,
                 length: body.len() as u64,
@@ -774,7 +796,14 @@ mod tests {
         let mut file = tempfile::tempfile()?;
         file.set_len(PART_SIZE + 1)?;
         let error = client
-            .upload_parts("storage-test", "file", &mut file, PART_SIZE + 1, |_| {})
+            .upload_parts(
+                "storage-test",
+                "file",
+                &mut file,
+                PART_SIZE + 1,
+                |_| {},
+                None,
+            )
             .unwrap_err();
         assert!(error.to_string().contains("InternalError"), "{error:#}");
         assert!(aborted.load(Ordering::SeqCst));

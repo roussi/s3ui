@@ -192,7 +192,7 @@ where
             };
             let mut reply = content(StatusCode::OK, "text/html; charset=utf-8", page);
             reply.headers_mut().insert(header::CONTENT_SECURITY_POLICY, header::HeaderValue::from_static(
-                "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; frame-src 'self' blob:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"));
+                "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; manifest-src 'self'; frame-src 'self' blob:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"));
             Ok(reply)
         }
         (Method::GET, "/__dev/version") if app.live_reload.is_some() => Ok(content(
@@ -214,6 +214,36 @@ where
             StatusCode::OK,
             "image/svg+xml",
             include_str!("../../web/icons.svg"),
+        )),
+        (Method::GET, "/favicon.svg") => Ok(content(
+            StatusCode::OK,
+            "image/svg+xml",
+            include_str!("../../web/favicon.svg"),
+        )),
+        (Method::GET, "/favicon.ico") => Ok(binary_asset(
+            "image/vnd.microsoft.icon",
+            include_bytes!("../../web/favicon.ico"),
+        )),
+        (Method::GET, "/site.webmanifest") => Ok(content(
+            StatusCode::OK,
+            "application/manifest+json",
+            include_str!("../../web/site.webmanifest"),
+        )),
+        (Method::GET, "/app-icons/apple-touch-icon.png") => Ok(binary_asset(
+            "image/png",
+            include_bytes!("../../web/app-icons/apple-touch-icon.png"),
+        )),
+        (Method::GET, "/app-icons/icon-192.png") => Ok(binary_asset(
+            "image/png",
+            include_bytes!("../../web/app-icons/icon-192.png"),
+        )),
+        (Method::GET, "/app-icons/icon-512.png") => Ok(binary_asset(
+            "image/png",
+            include_bytes!("../../web/app-icons/icon-512.png"),
+        )),
+        (Method::GET, "/app-icons/icon-maskable-512.png") => Ok(binary_asset(
+            "image/png",
+            include_bytes!("../../web/app-icons/icon-maskable-512.png"),
         )),
         (Method::GET, "/api/connections") => {
             let profiles = app.profiles.lock().unwrap();
@@ -284,6 +314,65 @@ where
             })
             .await
         }
+        (Method::GET, "/api/search" | "/api/metadata" | "/api/tags" | "/api/versions") => {
+            let resource = path.to_owned();
+            let bucket = query
+                .bucket
+                .as_deref()
+                .ok_or_else(|| ApiError::bad("Choose a bucket."))?;
+            let profile = app.profile_for_bucket(&query.id, Some(bucket))?;
+            let bucket = bucket.to_owned();
+            blocking(move || {
+                let client = &profile.client;
+                match resource.as_str() {
+                    "/api/search" => json_reply(
+                        &client
+                            .search_page(&bucket, &query.key, &query.term, query.cursor.as_deref())
+                            .map_err(ApiError::upstream)?,
+                    ),
+                    "/api/metadata" => json_reply(
+                        &client
+                            .object_info(&bucket, &query.key)
+                            .map_err(ApiError::upstream)?,
+                    ),
+                    "/api/tags" => json_reply(
+                        &client
+                            .object_tags(&bucket, &query.key)
+                            .map_err(ApiError::upstream)?,
+                    ),
+                    _ => {
+                        let cursor = query
+                            .marker
+                            .zip(query.cursor)
+                            .map(|(key, version)| s3ui::storage::VersionCursor { key, version });
+                        json_reply(
+                            &client
+                                .object_versions(&bucket, &query.key, cursor.as_ref())
+                                .map_err(ApiError::upstream)?,
+                        )
+                    }
+                }
+            })
+            .await
+        }
+        (Method::POST, "/api/relocate") => {
+            let job: s3ui::storage::Relocation = json_body(body).await?;
+            let bucket = query
+                .bucket
+                .ok_or_else(|| ApiError::bad("Choose a bucket."))?;
+            let profile = app.profile_for_bucket(&query.id, Some(&bucket))?;
+            blocking(move || {
+                json_reply(
+                    &profile
+                        .client
+                        .relocate(&bucket, job)
+                        .map_err(ApiError::upstream)?,
+                )
+            })
+            .await
+        }
+        (Method::POST, "/api/upload-ticket") => app.downloads.prepare_upload(),
+        (Method::POST, "/api/cancel-transfer") => app.downloads.cancel(&parts.uri),
         (Method::GET, "/api/download-progress") => app.downloads.progress(&parts.uri),
         (Method::POST, "/api/download-selection") => download::prepare(app, body).await,
         (Method::GET, "/api/download-selection") => download::start(app, &parts.uri).await,
@@ -351,6 +440,9 @@ fn content(status: StatusCode, mime: &'static str, body: impl Into<Bytes>) -> Re
         .header(header::CONTENT_TYPE, mime)
         .body(full(body))
         .unwrap()
+}
+fn binary_asset(mime: &'static str, body: &'static [u8]) -> Reply {
+    content(StatusCode::OK, mime, Bytes::from_static(body))
 }
 fn empty(status: StatusCode) -> Reply {
     Response::builder()

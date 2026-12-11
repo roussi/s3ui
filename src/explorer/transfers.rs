@@ -12,7 +12,7 @@ use std::{
 
 use anyhow::bail;
 
-use crate::storage::TransferUpdate;
+use crate::storage::{Cancellation, DownloadOptions, TransferUpdate};
 
 use super::*;
 
@@ -41,6 +41,10 @@ struct TransferRow {
     direction: Direction,
     status: Mutex<FileStatus>,
     changed: Arc<AtomicBool>,
+    cancel: Cancellation,
+    retry: FileJob,
+    target: (Arc<S3>, String, String),
+    started: Mutex<Option<Instant>>,
 }
 
 impl TransferRow {
@@ -86,14 +90,16 @@ enum FileStatus {
     Moving(TransferUpdate),
     Finished(u64),
     Failed(String),
+    Canceled,
 }
 
 impl FileStatus {
     fn finished(&self) -> bool {
-        matches!(self, Self::Finished(_) | Self::Failed(_))
+        matches!(self, Self::Finished(_) | Self::Failed(_) | Self::Canceled)
     }
 }
 
+#[derive(Clone)]
 pub(super) enum FileJob {
     Upload(PathBuf),
     Download {
@@ -102,6 +108,7 @@ pub(super) enum FileJob {
         destination: PathBuf,
         overwrite: bool,
         size: u64,
+        version: Option<String>,
     },
 }
 
@@ -113,7 +120,8 @@ impl FileJob {
         }
     }
 
-    fn row(&self, bucket: &str, prefix: &str, changed: Arc<AtomicBool>) -> TransferRow {
+    fn row(&self, target: &(Arc<S3>, String, String), changed: Arc<AtomicBool>) -> TransferRow {
+        let (_, bucket, prefix) = target;
         let (direction, name, key) = match self {
             Self::Upload(path) => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -132,13 +140,25 @@ impl FileJob {
             direction,
             status: Mutex::new(FileStatus::Queued),
             changed,
+            cancel: Cancellation::default(),
+            retry: self.clone(),
+            target: target.clone(),
+            started: Mutex::new(None),
         }
     }
 
     fn run(self, client: &S3, bucket: &str, prefix: &str, row: &Arc<TransferRow>) -> Result<u64> {
+        if row.cancel.requested() {
+            bail!("Transfer canceled.");
+        }
         let progress = {
             let row = row.clone();
-            move |update| row.set_status(FileStatus::Moving(update))
+            move |update| {
+                if matches!(update, TransferUpdate::Streaming { .. }) {
+                    row.started.lock().unwrap().get_or_insert_with(Instant::now);
+                }
+                row.set_status(FileStatus::Moving(update));
+            }
         };
         match self {
             Self::Upload(path) => {
@@ -150,15 +170,27 @@ impl FileJob {
                 if key.len() > 1024 {
                     bail!("The object key exceeds 1,024 bytes.");
                 }
-                client.upload(bucket, &key, &path, progress)
+                client.upload_controlled(bucket, &key, &path, Some(&row.cancel), progress)
             }
             Self::Download {
                 key,
                 destination,
                 overwrite,
                 size,
+                version,
                 ..
-            } => client.download(bucket, &key, &destination, overwrite, Some(size), progress),
+            } => client.download_controlled(
+                bucket,
+                &key,
+                &destination,
+                DownloadOptions {
+                    overwrite,
+                    expected_size: Some(size),
+                    version: version.as_deref(),
+                    cancellation: Some(&row.cancel),
+                },
+                progress,
+            ),
         }
     }
 }
@@ -180,10 +212,9 @@ impl Explorer {
             uploaded: Cell::new(false),
             changed: Arc::new(AtomicBool::new(false)),
         });
-        let (_, bucket, prefix) = &batch.target;
         let mut rows = Vec::with_capacity(jobs.len());
         for job in jobs {
-            let row = Arc::new(job.row(bucket, prefix, batch.changed.clone()));
+            let row = Arc::new(job.row(&batch.target, batch.changed.clone()));
             rows.push(row.clone());
             if let Some(destination) = job.destination()
                 && !self.file_transfers.destinations.insert(destination.clone())
@@ -224,7 +255,11 @@ impl Explorer {
                             break direction == Direction::Upload;
                         }
                         Ok(Some(Err(error))) => {
-                            row.set_status(FileStatus::Failed(format!("{error:#}")));
+                            row.set_status(if row.cancel.requested() {
+                                FileStatus::Canceled
+                            } else {
+                                FileStatus::Failed(format!("{error:#}"))
+                            });
                             break false;
                         }
                         Err(_) => {
@@ -329,9 +364,10 @@ mod tests {
                     destination: PathBuf::from(format!("download-{index}")),
                     overwrite: false,
                     size: 0,
+                    version: None,
                 },
             ] {
-                let row = Arc::new(job.row("test-bucket", "", batch.changed.clone()));
+                let row = Arc::new(job.row(&batch.target, batch.changed.clone()));
                 queue.pending[row.direction.slot()].push_back(QueuedFile {
                     job,
                     row,

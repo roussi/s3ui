@@ -1,3 +1,4 @@
+mod browse;
 mod edit;
 mod parallel;
 
@@ -22,7 +23,11 @@ use ureq::{
 };
 use url::Url;
 
-pub use edit::ObjectEdit;
+pub use browse::{
+    FolderPath, ObjectInfo, ObjectVersion, PinnedFolder, VersionCursor, VersionPage, load_pins,
+    save_pins,
+};
+pub use edit::{Conflict, ObjectEdit, Relocation, RelocationReport};
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Connection {
@@ -53,7 +58,7 @@ pub struct Credentials {
     pub token: String,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Entry {
     pub key: String,
     pub kind: Kind,
@@ -77,7 +82,7 @@ impl Entry {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Bucket,
@@ -209,13 +214,25 @@ impl S3 {
                 next: None,
             });
         };
+        self.list_bucket(bucket, prefix, next, true)
+    }
+
+    fn list_bucket(
+        &self,
+        bucket: &str,
+        prefix: &str,
+        next: Option<&str>,
+        group: bool,
+    ) -> Result<Page> {
         let mut query = vec![
             ("list-type", "2"),
-            ("delimiter", "/"),
             ("encoding-type", "url"),
             ("prefix", prefix),
             ("max-keys", "250"),
         ];
+        if group {
+            query.push(("delimiter", "/"));
+        }
         if let Some(next) = next {
             query.push(("continuation-token", next));
         }
@@ -252,10 +269,10 @@ impl S3 {
         }
         for item in result.contents {
             let key = decode(item.key)?;
-            if key == prefix && item.size == 0 {
+            if group && key == prefix && item.size == 0 {
                 continue;
             }
-            if item.size == 0 && key.ends_with('/') {
+            if group && item.size == 0 && key.ends_with('/') {
                 if !entries
                     .iter()
                     .any(|entry| entry.kind == Kind::Prefix && entry.key == key)
@@ -325,13 +342,41 @@ impl S3 {
         key: &str,
         range: Option<&str>,
     ) -> Result<Response<Body>> {
-        let headers = [("range", range.unwrap_or_default())];
+        self.stream_version(bucket, key, range, None)
+    }
+
+    pub fn stream_version(
+        &self,
+        bucket: &str,
+        key: &str,
+        range: Option<&str>,
+        version: Option<&str>,
+    ) -> Result<Response<Body>> {
+        self.object_response(bucket, key, range, version, None)
+    }
+
+    pub fn object_response(
+        &self,
+        bucket: &str,
+        key: &str,
+        range: Option<&str>,
+        version: Option<&str>,
+        etag: Option<&str>,
+    ) -> Result<Response<Body>> {
+        let query = version.map(|version| [("versionId", version)]);
+        let mut headers = Vec::new();
+        if let Some(range) = range {
+            headers.push(("range", range));
+        }
+        if let Some(etag) = etag {
+            headers.push(("if-match", etag));
+        }
         self.request(
             "GET",
             Some(bucket),
             key,
-            &[],
-            if range.is_some() { &headers } else { &[] },
+            query.as_ref().map_or(&[][..], |q| &q[..]),
+            &headers,
             None,
         )
     }
@@ -343,8 +388,36 @@ impl S3 {
         destination: &Path,
         overwrite: bool,
         expected_size: Option<u64>,
+        progress: impl FnMut(TransferUpdate) + Send,
+    ) -> Result<u64> {
+        self.download_controlled(
+            bucket,
+            key,
+            destination,
+            DownloadOptions {
+                overwrite,
+                expected_size,
+                ..DownloadOptions::default()
+            },
+            progress,
+        )
+    }
+
+    pub fn download_controlled(
+        &self,
+        bucket: &str,
+        key: &str,
+        destination: &Path,
+        options: DownloadOptions<'_>,
         mut progress: impl FnMut(TransferUpdate) + Send,
     ) -> Result<u64> {
+        let DownloadOptions {
+            overwrite,
+            expected_size,
+            version,
+            cancellation,
+        } = options;
+        check_cancel(cancellation)?;
         ensure!(
             overwrite || !destination.exists(),
             "A local file with this name already exists."
@@ -353,27 +426,20 @@ impl S3 {
             .parent()
             .context("Choose a destination folder.")?;
         let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-        let ranged = if expected_size.is_some_and(|size| size >= parallel::PARALLEL_THRESHOLD) {
-            self.download_ranges(bucket, key, temp.path(), &mut progress)?
+        let ranged = if version.is_none()
+            && expected_size.is_some_and(|size| size >= parallel::PARALLEL_THRESHOLD)
+        {
+            self.download_ranges(bucket, key, temp.path(), &mut progress, cancellation)?
         } else {
             None
         };
         let bytes = if let Some(bytes) = ranged {
             bytes
         } else {
-            let response = self.request("GET", Some(bucket), key, &[], &[], None)?;
             temp.as_file().set_len(0)?;
-            let body = response.into_body();
-            let total = body.content_length();
-            progress(TransferUpdate::Streaming { bytes: 0, total });
-            let reader = ProgressReader::new(body.into_reader(), |bytes| {
-                progress(TransferUpdate::Streaming { bytes, total });
-            });
-            io::copy(
-                &mut io::BufReader::with_capacity(128 * 1024, reader),
-                &mut temp,
-            )?
+            self.download_stream(bucket, key, &mut temp, &options, &mut progress)?
         };
+        check_cancel(cancellation)?;
         temp.as_file().sync_all()?;
         if overwrite {
             temp.persist(destination)
@@ -396,8 +462,20 @@ impl S3 {
         bucket: &str,
         key: &str,
         path: &Path,
+        progress: impl FnMut(TransferUpdate) + Send,
+    ) -> Result<u64> {
+        self.upload_controlled(bucket, key, path, None, progress)
+    }
+
+    pub fn upload_controlled(
+        &self,
+        bucket: &str,
+        key: &str,
+        path: &Path,
+        cancellation: Option<&Cancellation>,
         mut progress: impl FnMut(TransferUpdate) + Send,
     ) -> Result<u64> {
+        check_cancel(cancellation)?;
         let mut file = File::open(path)?;
         let metadata = file.metadata()?;
         ensure!(metadata.is_file(), "Choose a regular file.");
@@ -407,7 +485,8 @@ impl S3 {
             "This version supports uploads up to 5 GB per file."
         );
         if length >= parallel::PARALLEL_THRESHOLD
-            && let Some(bytes) = self.upload_parts(bucket, key, &mut file, length, &mut progress)?
+            && let Some(bytes) =
+                self.upload_parts(bucket, key, &mut file, length, &mut progress, cancellation)?
         {
             return Ok(bytes);
         }
@@ -431,7 +510,8 @@ impl S3 {
                     bytes,
                     total: length,
                 });
-            });
+            })
+            .cancellable(cancellation);
             let hashed = io::copy(
                 &mut io::BufReader::with_capacity(128 * 1024, reader),
                 &mut hash,
@@ -448,7 +528,9 @@ impl S3 {
         progress(TransferUpdate::Streaming { bytes: 0, total });
         let mut reader = ProgressReader::new(source, move |bytes| {
             progress(TransferUpdate::Streaming { bytes, total });
-        });
+        })
+        .cancellable(cancellation);
+        check_cancel(cancellation)?;
         self.request(
             "PUT",
             Some(bucket),
@@ -644,24 +726,60 @@ pub enum TransferUpdate {
     Streaming { bytes: u64, total: Option<u64> },
 }
 
-struct ProgressReader<R, F> {
+#[derive(Default)]
+pub struct DownloadOptions<'a> {
+    pub overwrite: bool,
+    pub expected_size: Option<u64>,
+    pub version: Option<&'a str>,
+    pub cancellation: Option<&'a Cancellation>,
+}
+
+#[derive(Default)]
+pub struct Cancellation(std::sync::atomic::AtomicBool);
+
+impl Cancellation {
+    pub fn cancel(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn requested(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+fn check_cancel(cancellation: Option<&Cancellation>) -> io::Result<()> {
+    if cancellation.is_some_and(Cancellation::requested) {
+        return Err(io::Error::other("Transfer canceled."));
+    }
+    Ok(())
+}
+
+struct ProgressReader<'a, R, F> {
+    cancellation: Option<&'a Cancellation>,
     inner: R,
     update: F,
     bytes: u64,
 }
 
-impl<R, F> ProgressReader<R, F> {
+impl<'a, R, F> ProgressReader<'a, R, F> {
     fn new(inner: R, update: F) -> Self {
         Self {
+            cancellation: None,
             inner,
             update,
             bytes: 0,
         }
     }
+
+    fn cancellable(mut self, cancellation: Option<&'a Cancellation>) -> Self {
+        self.cancellation = cancellation;
+        self
+    }
 }
 
-impl<R: Read, F: FnMut(u64)> Read for ProgressReader<R, F> {
+impl<R: Read, F: FnMut(u64)> Read for ProgressReader<'_, R, F> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        check_cancel(self.cancellation)?;
         let count = self.inner.read(buffer)?;
         if count > 0 {
             self.bytes += count as u64;

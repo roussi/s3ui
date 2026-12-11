@@ -27,6 +27,7 @@ type TransferChunk = Result<Bytes, io::Error>;
 pub struct Downloads(Mutex<HashMap<Uuid, Arc<Download>>>);
 
 pub struct Download {
+    pub cancellation: s3ui::storage::Cancellation,
     progress: Mutex<Progress>,
     selection: Mutex<Option<Selection>>,
 }
@@ -36,11 +37,37 @@ struct Progress {
     bytes: u64,
     status: &'static str,
     error: Option<String>,
+    stage: Option<&'static str>,
     #[serde(skip)]
     finished: Option<Instant>,
 }
 
 impl Download {
+    pub fn begin_upload(&self) -> Result<(), ApiError> {
+        let selection = self.selection.lock().unwrap();
+        let mut state = self.progress.lock().unwrap();
+        if selection.is_some() || state.status != "pending" || self.cancellation.requested() {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "This upload has already started or was canceled.",
+            ));
+        }
+        state.status = "active";
+        state.finished = None;
+        Ok(())
+    }
+
+    pub fn upload_progress(&self, update: s3ui::storage::TransferUpdate) {
+        use s3ui::storage::TransferUpdate;
+        let mut state = self.progress.lock().unwrap();
+        let (stage, bytes) = match update {
+            TransferUpdate::Preparing { bytes, .. } => ("preparing", bytes),
+            TransferUpdate::Streaming { bytes, .. } => ("streaming", bytes),
+        };
+        state.stage = Some(stage);
+        state.bytes = bytes;
+    }
+
     pub fn advance(&self, bytes: usize) {
         self.progress.lock().unwrap().bytes += bytes as u64;
     }
@@ -48,13 +75,19 @@ impl Download {
     pub fn finish(&self, result: Result<(), String>) {
         let mut state = self.progress.lock().unwrap();
         state.finished = Some(Instant::now());
-        state.status = if result.is_ok() { "done" } else { "error" };
+        state.status = if result.is_ok() {
+            "done"
+        } else if self.cancellation.requested() {
+            "canceled"
+        } else {
+            "error"
+        };
         state.error = result.err();
     }
 }
 
 impl Downloads {
-    fn prepare(&self, selection: Selection) -> ApiResult {
+    fn prepare(&self, selection: Option<Selection>) -> ApiResult {
         let mut active = self.0.lock().unwrap();
         active.retain(|_, download| {
             download
@@ -72,25 +105,47 @@ impl Downloads {
         }
         let ticket = Uuid::new_v4();
         let download = Arc::new(Download {
+            cancellation: s3ui::storage::Cancellation::default(),
             progress: Mutex::new(Progress {
                 bytes: 0,
                 status: "pending",
                 error: None,
+                stage: None,
                 finished: Some(Instant::now()),
             }),
-            selection: Mutex::new(Some(selection)),
+            selection: Mutex::new(selection),
         });
         active.insert(ticket, download);
         json_reply(&json!({"ticket": ticket.to_string()}))
     }
 
     fn get(&self, uri: &Uri) -> Result<Arc<Download>, ApiError> {
+        self.by_id(ticket(uri)?)
+    }
+
+    pub fn by_id(&self, id: Uuid) -> Result<Arc<Download>, ApiError> {
         self.0
             .lock()
             .unwrap()
-            .get(&ticket(uri)?)
+            .get(&id)
             .cloned()
             .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "This download link has expired."))
+    }
+
+    pub fn prepare_upload(&self) -> ApiResult {
+        self.prepare(None)
+    }
+
+    pub fn cancel(&self, uri: &Uri) -> ApiResult {
+        let job = self.get(uri)?;
+        let mut state = job.progress.lock().unwrap();
+        if matches!(state.status, "pending" | "active") {
+            job.cancellation.cancel();
+            if state.status == "pending" {
+                state.status = "canceled";
+            }
+        }
+        Ok(empty(StatusCode::NO_CONTENT))
     }
 
     pub fn progress(&self, uri: &Uri) -> ApiResult {
@@ -131,7 +186,7 @@ where
         ));
     }
     app.profile_for_bucket(&selection.id, Some(&selection.bucket))?;
-    app.downloads.prepare(selection)
+    app.downloads.prepare(Some(selection))
 }
 
 pub async fn start(app: Arc<App>, uri: &Uri) -> ApiResult {
@@ -144,6 +199,12 @@ pub async fn start(app: Arc<App>, uri: &Uri) -> ApiResult {
     })?;
     {
         let mut progress = job.progress.lock().unwrap();
+        if job.cancellation.requested() {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "The download was canceled.",
+            ));
+        }
         progress.status = "active";
         progress.finished = None;
     }
@@ -160,7 +221,7 @@ async fn stream(app: Arc<App>, selection: Selection, job: Arc<Download>) -> ApiR
             id: selection.id,
             bucket: Some(selection.bucket),
             key: selection.keys.into_iter().next().unwrap(),
-            cursor: None,
+            ..ObjectQuery::default()
         };
         return object::stream(app, query, hyper::HeaderMap::new(), false, Some(job)).await;
     }
@@ -217,6 +278,7 @@ async fn write_archive(
     let mut names = HashSet::new();
     let mut buffer = vec![0; CHUNK];
     for key in selection.keys {
+        anyhow::ensure!(!job.cancellation.requested(), "Download canceled.");
         let name = archive_name(&key, &mut names);
         let object = profile
             .client
@@ -226,6 +288,7 @@ async fn write_archive(
         let entry = ZipEntryBuilder::new(name.into(), Compression::Stored);
         let mut writer = zip.write_entry_stream(entry).await?;
         loop {
+            anyhow::ensure!(!job.cancellation.requested(), "Download canceled.");
             let count = reader.read(&mut buffer)?;
             if count == 0 {
                 break;

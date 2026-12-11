@@ -4,19 +4,29 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>S3UI</title>
+  <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
+  <link rel="apple-touch-icon" href="/app-icons/apple-touch-icon.png" sizes="180x180">
+  <link rel="manifest" href="/site.webmanifest" crossorigin="use-credentials">
   <link rel="stylesheet" href="/app.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
   <div class="workspace">
-    <aside class="sidebar" id="connections-sidebar">
-      <div class="brand"><span class="brand-mark" data-icon="blocks"></span><div><strong>S3UI</strong><span>Object storage</span></div></div>
-      <button id="upload" class="button primary wide" disabled><span data-icon="arrow-up-from-line"></span>Upload files</button>
-      <input id="upload-input" type="file" multiple hidden>
-      <h2 class="section-label">Connections</h2>
-      <nav id="connections" aria-label="Connections"></nav>
-      <button id="add" class="button add"><span data-icon="plus"></span>Add connection</button>
-    </aside>
+    <div class="sidebar-clip">
+      <aside class="sidebar" id="connections-sidebar">
+        <div class="brand"><img class="brand-mark" src="/favicon.svg" alt=""><strong>S3UI</strong></div>
+        <div class="sidebar-main">
+          <h2 class="section-label">Connections</h2>
+          <nav id="connections" aria-label="Connections"></nav>
+          <button id="add" class="button add"><span data-icon="plus"></span>Add connection</button>
+        </div>
+        <section id="pins" hidden>
+          <h2><button id="pins-toggle" class="button pin-toggle" type="button" aria-expanded="false" aria-controls="pin-list"><span data-icon="chevron-right"></span>Pinned folders</button></h2>
+          <div class="pin-disclosure"><div class="pin-disclosure-clip"><nav id="pin-list" aria-label="Pinned folders" inert></nav></div></div>
+        </section>
+      </aside>
+    </div>
     <main>
       <header class="toolbar">
         <button id="sidebar-toggle" class="icon-button" aria-label="Toggle connections" aria-expanded="true" aria-controls="connections-sidebar" title="Toggle connections"><span data-icon="panel-left"></span></button>
@@ -25,8 +35,14 @@
           <button id="up" class="icon-button" aria-label="Go up" title="Go up" disabled><span data-icon="arrow-up"></span></button>
           <button id="refresh" class="icon-button" aria-label="Refresh" title="Refresh" disabled><span data-icon="refresh-bold"></span></button>
         </div>
+        <button id="go-path" class="button toolbar-action" type="button" title="Go to S3 path"><span data-icon="go-to-search"></span>Go to path</button>
+        <span class="toolbar-divider" aria-hidden="true"></span>
+        <button id="pin-folder" class="icon-button" aria-label="Pin folder" title="Pin folder" hidden><span data-icon="star"></span></button>
         <nav id="breadcrumbs" class="breadcrumbs" aria-label="Location"></nav>
-        <label class="search"><span data-icon="search"></span><input id="filter" type="search" aria-label="Filter items" placeholder="Filter items" disabled></label>
+        <div class="toolbar-search">
+          <label class="search"><span data-icon="search"></span><input id="filter" type="search" aria-label="Filter items" placeholder="Filter items" disabled></label>
+          <button id="bucket-search" class="button toolbar-action outline" type="button" title="Search all folders in this bucket" hidden>Search bucket</button>
+        </div>
         <div class="view-mode" role="group" aria-label="View mode">
           <button id="list-view" class="icon-button selected" aria-pressed="true" aria-label="List view" title="List view"><span data-icon="list"></span></button>
           <button id="grid-view" class="icon-button" aria-pressed="false" aria-label="Icon view" title="Icon view"><span data-icon="layout-grid"></span></button>
@@ -38,9 +54,12 @@
           <div class="heading" id="heading" hidden>
             <div class="location"><h1 id="location"></h1><div id="subtitle" class="location-summary"></div></div>
             <div class="actions">
+              <button id="relocate-selection" class="button outline" type="button" hidden>Copy / move</button>
               <button id="delete" class="button danger quiet" hidden><span data-icon="trash"></span>Delete</button>
               <button id="download" class="button outline" type="button" hidden><span data-icon="arrow-down-to-line"></span>Download</button>
               <button id="new-folder" class="button secondary" type="button" hidden><span data-icon="folder-plus"></span>New folder</button>
+              <button id="upload" class="button primary" type="button" hidden disabled><span data-icon="arrow-up-from-line"></span>Upload files</button>
+              <input id="upload-input" type="file" multiple hidden>
             </div>
           </div>
           <div id="listing-content" class="listing-content"></div>
@@ -52,6 +71,11 @@
   </div>
   <section id="transfers" class="transfers" aria-label="Transfers" hidden></section>
   <div id="notice" class="notice" role="status" hidden></div>
+
+  <dialog id="workspace-dialog" class="connection-dialog workspace-dialog" aria-labelledby="workspace-title">
+    <header class="dialog-header"><h2 id="workspace-title"></h2><button type="button" class="icon-button" data-close aria-label="Close"><span data-icon="x"></span></button></header>
+    <div id="workspace-content" class="form-content workspace-content"></div>
+  </dialog>
 
   <dialog id="connection-dialog" class="connection-dialog">
     <form id="connection-form">

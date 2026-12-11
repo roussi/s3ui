@@ -177,7 +177,7 @@ impl Explorer {
 
     fn transfer_row(
         &self,
-        row: &TransferRow,
+        row: &Arc<TransferRow>,
         status: FileStatus,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -230,6 +230,40 @@ impl Explorer {
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(row.name.clone()),
                             )
+                            .when(!done, |title| {
+                                let row = row.clone();
+                                title.child(
+                                    Button::new("cancel-transfer")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(kit_icon("x"))
+                                        .tooltip("Cancel transfer")
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            row.cancel.cancel();
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .when(
+                                matches!(status, FileStatus::Failed(_) | FileStatus::Canceled),
+                                |title| {
+                                    let row = row.clone();
+                                    title.child(
+                                        Button::new("retry-transfer")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(kit_icon("rotate-cw"))
+                                            .tooltip("Retry transfer")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.start_file_transfers(
+                                                    vec![row.retry.clone()],
+                                                    row.target.clone(),
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                },
+                            )
                             .when(done, |title| {
                                 title.child(
                                     Button::new("remove-transfer")
@@ -257,12 +291,20 @@ impl Explorer {
                                 Tooltip::new(remote.clone()).build(window, cx)
                             }),
                     )
-                    .child(status_detail(row.direction, status)),
+                    .child(status_detail(row, status)),
             )
     }
 }
 
-fn status_detail(direction: Direction, status: FileStatus) -> AnyElement {
+fn status_detail(row: &TransferRow, status: FileStatus) -> AnyElement {
+    if row.cancel.requested() && !status.finished() {
+        return div()
+            .text_size(px(11.))
+            .text_color(rgb(MUTED))
+            .child("Canceling…")
+            .into_any_element();
+    }
+    let direction = row.direction;
     let (label, color, glyph) = match status {
         FileStatus::Queued => ("Queued".to_owned(), MUTED, None),
         FileStatus::Connecting => ("Connecting…".to_owned(), MUTED, None),
@@ -279,7 +321,12 @@ fn status_detail(direction: Direction, status: FileStatus) -> AnyElement {
                     Direction::Download => "Saving file".into(),
                 }
             } else {
-                format!("{} / {}", bytes(moved), bytes(total))
+                let mut label = format!("{} / {}", bytes(moved), bytes(total));
+                if let Some(rate) = transfer_rate(row, moved) {
+                    let seconds = (total.saturating_sub(moved) as f64 / rate as f64).ceil() as u64;
+                    label.push_str(&format!(" · {}/s · {}", bytes(rate), time_left(seconds)));
+                }
+                label
             };
             return progress_bar(label, moved, total).into_any_element();
         }
@@ -300,6 +347,7 @@ fn status_detail(direction: Direction, status: FileStatus) -> AnyElement {
             SUCCESS,
             Some("circle-check"),
         ),
+        FileStatus::Canceled => ("Canceled".into(), MUTED, None),
         FileStatus::Failed(error) => {
             return div()
                 .id("transfer-error")
@@ -323,6 +371,26 @@ fn status_detail(direction: Direction, status: FileStatus) -> AnyElement {
         .when_some(glyph, |d, glyph| d.child(icon(glyph, 12.)))
         .child(label)
         .into_any_element()
+}
+
+fn transfer_rate(row: &TransferRow, moved: u64) -> Option<u64> {
+    let seconds = row
+        .started
+        .lock()
+        .unwrap()
+        .as_ref()?
+        .elapsed()
+        .as_secs_f64();
+    let rate = (moved as f64 / seconds) as u64;
+    (seconds >= 0.5 && rate > 0).then_some(rate)
+}
+
+fn time_left(seconds: u64) -> String {
+    if seconds >= 60 {
+        format!("{}m {}s left", seconds / 60, seconds % 60)
+    } else {
+        format!("{seconds}s left")
+    }
 }
 
 fn progress_bar(label: String, moved: u64, total: u64) -> Div {

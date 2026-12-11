@@ -74,6 +74,7 @@ impl Explorer {
                                     destination,
                                     overwrite: false,
                                     size: entry.size,
+                                    version: None,
                                 }
                             })
                             .collect();

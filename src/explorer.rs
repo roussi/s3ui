@@ -3,6 +3,7 @@ mod edit;
 mod preview;
 mod transfers;
 mod view;
+mod workspace_tools;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -161,6 +162,9 @@ pub struct Explorer {
     connections: Vec<Connection>,
     clients: HashMap<String, Arc<S3>>,
     active: Option<String>,
+    pins: Vec<storage::PinnedFolder>,
+    bucket_search: Option<String>,
+    search_pages: usize,
     location: Location,
     history: Vec<Location>,
     entries: Vec<Entry>,
@@ -173,6 +177,8 @@ pub struct Explorer {
     checked_files: HashSet<String>,
     sidebar_open: bool,
     sidebar_transition: Option<SidebarTransition>,
+    pins_expanded: bool,
+    pins_transition: Option<SidebarTransition>,
     inspector: bool,
     grid: bool,
     sort: Sort,
@@ -199,11 +205,18 @@ impl Explorer {
             Ok(connections) => (connections, None),
             Err(error) => (Vec::new(), Some(error.to_string())),
         };
+        let (pins, pin_error) = match storage::load_pins() {
+            Ok(pins) => (pins, None),
+            Err(error) => (Vec::new(), Some(error.to_string())),
+        };
         let mut this = Self {
             focus,
             search,
             _subscription: subscription,
             active: None,
+            pins,
+            bucket_search: None,
+            search_pages: 0,
             clients: HashMap::new(),
             connections,
             location: demo_root(),
@@ -218,6 +231,8 @@ impl Explorer {
             checked_files: HashSet::new(),
             sidebar_open: true,
             sidebar_transition: None,
+            pins_expanded: false,
+            pins_transition: None,
             inspector: true,
             grid: false,
             sort: Sort::Name,
@@ -232,7 +247,7 @@ impl Explorer {
         } else {
             this.fetch(false, cx);
         }
-        if let Some(error) = error {
+        if let Some(error) = error.or(pin_error) {
             this.report("Connection settings", error, true);
         }
         this
@@ -252,6 +267,7 @@ impl Explorer {
             demo_root()
         };
         self.active = id;
+        self.bucket_search = None;
         self.form = None;
         self.history.clear();
         self.reset_view(window, cx);
@@ -268,15 +284,22 @@ impl Explorer {
     }
 
     fn navigate(&mut self, location: Location, window: &mut Window, cx: &mut Context<Self>) {
-        if location != self.location {
-            self.history
-                .push(std::mem::replace(&mut self.location, location));
+        if location != self.location || self.bucket_search.is_some() {
+            if location != self.location {
+                self.history
+                    .push(std::mem::replace(&mut self.location, location));
+            }
+            self.bucket_search = None;
             self.reset_view(window, cx);
             self.fetch(false, cx);
         }
     }
 
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bucket_search.is_some() {
+            self.leave_search(window, cx);
+            return;
+        }
         if let Some(location) = self.history.pop() {
             self.location = location;
             self.reset_view(window, cx);
@@ -293,6 +316,7 @@ impl Explorer {
         self.error = None;
         let cursor = append.then(|| self.next.clone()).flatten();
         if !append {
+            self.search_pages = 0;
             self.checked_files.clear();
             self.entries.clear();
             self.next = None;
@@ -307,6 +331,7 @@ impl Explorer {
             return;
         };
         let client = self.clients.get(&id).cloned();
+        let bucket_search = self.bucket_search.clone();
         let location = self.location.clone();
         self.loading = true;
         cx.notify();
@@ -318,11 +343,16 @@ impl Explorer {
                     Arc::new(S3::new(connection, credentials)?)
                 }
             };
-            let page = client.list(
-                location.bucket.as_deref(),
-                &location.prefix,
-                cursor.as_deref(),
-            )?;
+            let page = match (bucket_search, location.bucket.as_deref()) {
+                (Some(term), Some(bucket)) => {
+                    client.search_page(bucket, "", &term, cursor.as_deref())?
+                }
+                _ => client.list(
+                    location.bucket.as_deref(),
+                    &location.prefix,
+                    cursor.as_deref(),
+                )?,
+            };
             Ok((client, page))
         });
         cx.spawn(async move |entity, cx| {
@@ -336,6 +366,9 @@ impl Explorer {
                 this.loading = false;
                 match result {
                     Ok((client, page)) => {
+                        if this.bucket_search.is_some() {
+                            this.search_pages += 1;
+                        }
                         if let Some(id) = &this.active {
                             this.clients.insert(id.clone(), client);
                         }
@@ -712,6 +745,16 @@ impl Explorer {
         target: (Arc<S3>, String, String),
         cx: &mut Context<Self>,
     ) {
+        self.download_version(entry, target, None, cx);
+    }
+
+    fn download_version(
+        &mut self,
+        entry: Entry,
+        target: (Arc<S3>, String, String),
+        version: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let directory = std::env::var_os("HOME")
             .map(PathBuf::from)
             .map(|p| p.join("Downloads"))
@@ -728,6 +771,7 @@ impl Explorer {
                         destination,
                         overwrite: true,
                         size: entry.size,
+                        version,
                     };
                     this.start_file_transfers(vec![file], target, cx);
                 }

@@ -30,22 +30,54 @@ const SIDEBAR_TOGGLE_SIZE: f32 = 28.;
 const SIDEBAR_TOGGLE_MARGIN: f32 = 12.;
 const MACOS_TRAFFIC_LIGHTS_WIDTH: f32 = 88.;
 const SIDEBAR_TRANSITION_DURATION: Duration = Duration::from_millis(220);
+const PIN_ROW_HEIGHT: f32 = 42.;
+const MAX_PIN_LIST_HEIGHT: f32 = 240.;
 const ACTIONS_COLUMN_WIDTH: f32 = 88.;
 
 fn inspector_width(compact: bool) -> f32 {
     if compact { 190. } else { 232. }
 }
 
+fn sidebar_disclosure_progress(
+    open: bool,
+    transition: Option<&SidebarTransition>,
+    now: Instant,
+) -> (f32, bool) {
+    let target = if open { 1. } else { 0. };
+    if let Some(transition) = transition {
+        let elapsed = now.duration_since(transition.started);
+        if elapsed < SIDEBAR_TRANSITION_DURATION {
+            let progress =
+                ease_in_out(elapsed.as_secs_f32() / SIDEBAR_TRANSITION_DURATION.as_secs_f32());
+            return (
+                transition.from + (target - transition.from) * progress,
+                true,
+            );
+        }
+    }
+    (target, false)
+}
+
 impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let compact = window.viewport_size().width < px(1000.);
         let blocked = self.form.as_ref().is_some_and(|form| form.saving);
-        let (sidebar_progress, animating) = self.sidebar_progress(Instant::now());
-        if animating {
+        let now = Instant::now();
+        let (sidebar_progress, sidebar_animating) =
+            sidebar_disclosure_progress(self.sidebar_open, self.sidebar_transition.as_ref(), now);
+        let (pins_progress, pins_animating) =
+            sidebar_disclosure_progress(self.pins_expanded, self.pins_transition.as_ref(), now);
+        if sidebar_animating || pins_animating {
             window.request_animation_frame();
-        } else {
+        }
+        if !sidebar_animating {
             self.sidebar_transition = None;
         }
+        if !pins_animating {
+            self.pins_transition = None;
+        }
+        let max_pin_height =
+            MAX_PIN_LIST_HEIGHT.min(f32::from(window.viewport_size().height) * 0.35);
         let sidebar_width = if compact { 192. } else { 228. };
         let visible_sidebar_width = sidebar_width * sidebar_progress;
         let details_width = if self.inspector {
@@ -155,7 +187,13 @@ impl Render for Explorer {
                         .h_full()
                         .flex_shrink_0()
                         .overflow_hidden()
-                        .child(self.sidebar(sidebar_width, blocked, cx)),
+                        .child(self.sidebar(
+                            sidebar_width,
+                            blocked,
+                            pins_progress,
+                            max_pin_height,
+                            cx,
+                        )),
                 )
             })
             .child(content)
@@ -181,46 +219,32 @@ impl Render for Explorer {
 }
 
 impl Explorer {
-    fn sidebar_progress(&self, now: Instant) -> (f32, bool) {
-        let target = if self.sidebar_open { 1. } else { 0. };
-        if let Some(transition) = &self.sidebar_transition {
-            let elapsed = now.duration_since(transition.started);
-            if elapsed < SIDEBAR_TRANSITION_DURATION {
-                let progress =
-                    ease_in_out(elapsed.as_secs_f32() / SIDEBAR_TRANSITION_DURATION.as_secs_f32());
-                return (
-                    transition.from + (target - transition.from) * progress,
-                    true,
-                );
-            }
-        }
-        (target, false)
-    }
-
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
-        let (from, _) = self.sidebar_progress(now);
+        let (from, _) =
+            sidebar_disclosure_progress(self.sidebar_open, self.sidebar_transition.as_ref(), now);
         self.sidebar_open = !self.sidebar_open;
         self.sidebar_transition = Some(SidebarTransition { started: now, from });
         cx.notify();
     }
 
-    fn sidebar(&self, width: f32, blocked: bool, cx: &Context<Self>) -> Div {
-        let upload_hint = if self.form.is_some() {
-            Some("Finish editing the connection to upload files")
-        } else if self.deleting() {
-            Some("Wait for deletion to finish")
-        } else if self.active.is_none() {
-            Some("Connect to your own bucket to upload files")
-        } else if self.upload_target().is_none() && self.loading {
-            Some("Connecting to storage")
-        } else if self.upload_target().is_none() && self.error.is_some() {
-            Some("Resolve the connection error to upload files")
-        } else if self.location.bucket.is_none() {
-            Some("Open a bucket to upload files")
-        } else {
-            None
-        };
+    fn toggle_pins(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let (from, _) =
+            sidebar_disclosure_progress(self.pins_expanded, self.pins_transition.as_ref(), now);
+        self.pins_expanded = !self.pins_expanded;
+        self.pins_transition = Some(SidebarTransition { started: now, from });
+        cx.notify();
+    }
+
+    fn sidebar(
+        &self,
+        width: f32,
+        blocked: bool,
+        pins_progress: f32,
+        max_pin_height: f32,
+        cx: &Context<Self>,
+    ) -> Div {
         div()
             .w(px(width))
             .h_full()
@@ -235,7 +259,7 @@ impl Explorer {
                 div()
                     .flex()
                     .items_center()
-                    .h(px(63.))
+                    .h(px(45.))
                     .px_4()
                     .gap_3()
                     .child(
@@ -247,7 +271,7 @@ impl Explorer {
                             .items_center()
                             .justify_center()
                             .text_color(rgb(CANVAS))
-                            .child(icon("blocks", 18.)),
+                            .child(icon("object-grid", 23.)),
                     )
                     .child(
                         div()
@@ -268,44 +292,15 @@ impl Explorer {
                     ),
             )
             .child(
-                div().px_3().pb_5().child(
-                    explorer_button(
-                        "upload",
-                        rgb(BLUE).into(),
-                        CANVAS,
-                        BLUE_HOVER,
-                        BLUE_PRESSED,
-                        cx,
-                    )
-                    .w_full()
-                    .h(px(36.))
-                    .when_some(upload_hint, |button, hint| {
-                        button
-                            .disabled(true)
-                            .bg(rgb(SIDEBAR_HOVER))
-                            .border_color(rgb(LINE))
-                            .tooltip(hint)
-                    })
-                    .child(button_label(
-                        "arrow-up-from-line",
-                        "Upload files",
-                        if upload_hint.is_some() {
-                            DISABLED_TEXT
-                        } else {
-                            CANVAS
-                        },
-                        FontWeight::SEMIBOLD,
-                    ))
-                    .on_click(cx.listener(|this, _, _, cx| this.upload_prompt(cx))),
-                ),
-            )
-            .child(
                 div()
+                    .id("sidebar-navigation")
                     .flex_1()
                     .min_h_0()
                     .flex()
                     .flex_col()
+                    .overflow_y_scroll()
                     .px_3()
+                    .pt_3()
                     .child(
                         div()
                             .flex()
@@ -317,10 +312,7 @@ impl Explorer {
                     )
                     .child(
                         div()
-                            .id("connections")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
+                            .flex_shrink_0()
                             .children(self.connections.iter().map(|connection| {
                                 let id = connection.id.clone();
                                 let edit_id = id.clone();
@@ -368,11 +360,9 @@ impl Explorer {
                                         )
                                         .size(px(28.))
                                         .flex_shrink_0()
-                                        .child(icon("pencil", 14.).text_color(rgb(if blocked {
-                                            DISABLED_TEXT
-                                        } else {
-                                            MUTED
-                                        })))
+                                        .child(icon("folder-connection", 15.).text_color(rgb(
+                                            if blocked { DISABLED_TEXT } else { 0x000000 },
+                                        )))
                                         .tooltip("Edit connection")
                                         .disabled(blocked)
                                         .on_click(
@@ -400,6 +390,7 @@ impl Explorer {
                             ),
                     ),
             )
+            .children(self.pinned_folders(blocked, pins_progress, max_pin_height, cx))
             .child(
                 div()
                     .border_t_1()
@@ -435,6 +426,217 @@ impl Explorer {
             )
     }
 
+    fn pinned_folders(
+        &self,
+        blocked: bool,
+        progress: f32,
+        max_height: f32,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let pins: Vec<_> = self
+            .pins
+            .iter()
+            .filter_map(|pin| {
+                self.connections
+                    .iter()
+                    .find(|connection| connection.id == pin.connection)
+                    .map(|connection| (pin, connection))
+            })
+            .collect();
+        if pins.is_empty() {
+            return None;
+        }
+        let list_height = (pins.len() as f32 * PIN_ROW_HEIGHT).min(max_height);
+        let rows_blocked = blocked || !self.pins_expanded;
+        let chevron = if self.pins_expanded {
+            "chevron-down"
+        } else {
+            "chevron-right"
+        };
+        Some(
+            div()
+                .mx_3()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .py_1()
+                .border_t_1()
+                .border_color(rgb(LINE))
+                .child(
+                    explorer_button(
+                        "toggle-pinned-folders",
+                        gpui::transparent_black(),
+                        MUTED,
+                        SIDEBAR_HOVER,
+                        SIDEBAR_PRESSED,
+                        cx,
+                    )
+                    .w_full()
+                    .justify_start()
+                    .h(px(32.))
+                    .px_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(icon(chevron, 13.).text_color(rgb(MUTED)))
+                            .child(side_label("Pinned folders")),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_pins(cx))),
+                )
+                .when(progress > 0., |section| {
+                    section.child(
+                        div()
+                            .h(px(list_height * progress))
+                            .flex_shrink_0()
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .id("pinned-folder-list")
+                                    .h(px(list_height))
+                                    .overflow_y_scroll()
+                                    .children(pins.into_iter().enumerate().map(
+                                        |(index, (pin, connection))| {
+                                            let open = pin.clone();
+                                            let remove = pin.clone();
+                                            let active = self.active.as_ref()
+                                                == Some(&pin.connection)
+                                                && self.location.bucket.as_ref()
+                                                    == Some(&pin.path.bucket)
+                                                && self.location.prefix == pin.path.prefix;
+                                            let prefix = pin.path.prefix.trim_end_matches('/');
+                                            let (parent, folder) =
+                                                prefix.rsplit_once('/').unwrap_or(("", prefix));
+                                            let (label, context) = if folder.is_empty() {
+                                                (pin.path.bucket.clone(), connection.name.clone())
+                                            } else {
+                                                let parent = if parent.is_empty() {
+                                                    pin.path.bucket.clone()
+                                                } else {
+                                                    format!("{}/{parent}", pin.path.bucket)
+                                                };
+                                                (folder.to_owned(), parent)
+                                            };
+                                            let foreground = if blocked {
+                                                DISABLED_TEXT
+                                            } else if active {
+                                                BLUE
+                                            } else {
+                                                TEXT
+                                            };
+                                            let address =
+                                                format!("{} · {}", connection.name, pin.path);
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .rounded(px(CONTROL_RADIUS))
+                                                .when(active, |row| row.bg(rgb(SELECTED)))
+                                                .child(
+                                                    explorer_button(
+                                                        ("open-pin", index),
+                                                        gpui::transparent_black(),
+                                                        foreground,
+                                                        if active {
+                                                            SIDEBAR_PRESSED
+                                                        } else {
+                                                            SIDEBAR_HOVER
+                                                        },
+                                                        SIDEBAR_PRESSED,
+                                                        cx,
+                                                    )
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .h(px(PIN_ROW_HEIGHT))
+                                                    .px_2()
+                                                    .disabled(rows_blocked)
+                                                    .tooltip(address.clone())
+                                                    .child(
+                                                        div()
+                                                            .w_full()
+                                                            .min_w_0()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap_2()
+                                                            .child(
+                                                                div()
+                                                                    .size(px(28.))
+                                                                    .flex_shrink_0()
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .justify_center()
+                                                                    .rounded(px(6.))
+                                                                    .bg(rgb(if active {
+                                                                        SIDEBAR_PRESSED
+                                                                    } else {
+                                                                        SIDEBAR_HOVER
+                                                                    }))
+                                                                    .text_color(rgb(if blocked {
+                                                                        DISABLED_TEXT
+                                                                    } else {
+                                                                        BLUE
+                                                                    }))
+                                                                    .child(icon("folder", 15.)),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .min_w_0()
+                                                                    .flex_1()
+                                                                    .flex()
+                                                                    .flex_col()
+                                                                    .text_left()
+                                                                    .child(
+                                                                        div()
+                                                                            .truncate()
+                                                                            .text_size(px(13.))
+                                                                            .font_weight(
+                                                                                FontWeight::MEDIUM,
+                                                                            )
+                                                                            .child(label),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .truncate()
+                                                                            .text_size(px(11.))
+                                                                            .text_color(rgb(MUTED))
+                                                                            .child(context),
+                                                                    ),
+                                                            ),
+                                                    )
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.open_pin(open.clone(), window, cx);
+                                                        },
+                                                    )),
+                                                )
+                                                .child(
+                                                    explorer_button(
+                                                        ("remove-pin", index),
+                                                        gpui::transparent_black(),
+                                                        MUTED,
+                                                        SIDEBAR_PRESSED,
+                                                        SIDEBAR_PRESSED,
+                                                        cx,
+                                                    )
+                                                    .size(px(26.))
+                                                    .mr_1()
+                                                    .p_0()
+                                                    .flex_shrink_0()
+                                                    .disabled(rows_blocked)
+                                                    .tooltip(format!("Unpin {address}"))
+                                                    .child(icon("x", 12.).text_color(rgb(MUTED)))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.remove_pin(&remove, cx);
+                                                    })),
+                                                )
+                                        },
+                                    )),
+                            ),
+                    )
+                }),
+        )
+    }
+
     fn workspace(
         &self,
         compact: bool,
@@ -458,7 +660,13 @@ impl Explorer {
                 .unwrap_or("(empty prefix)")
                 .to_string()
         };
-        let details = if demo {
+        let title = self
+            .bucket_search
+            .as_ref()
+            .map_or(title, |term| format!("Search: {term}"));
+        let details = if self.bucket_search.is_some() {
+            format!("All folders in {name}")
+        } else if demo {
             "Sample data · Read-only".to_owned()
         } else if let Some(connection) = self.active_connection() {
             format!("{} · {}", connection.name, connection.region)
@@ -490,21 +698,32 @@ impl Explorer {
                         }
                     }))
             })
-            .child(self.toolbar(toolbar_inset, cx))
+            .child(self.toolbar(toolbar_inset, compact, cx))
             .child(
                 div().flex_1().min_h_0().flex()
                     .child(
                         div().flex_1().min_w_0().flex().flex_col()
                             .child(
-                                div().px_6().py_5().flex().items_center().justify_between().gap_3()
-                                    .child(div().min_w_0().flex().flex_col().gap_1()
+                                div().px_6().py_5().flex().flex_wrap().items_center().justify_between().gap_3()
+                                    .child(div().min_w_0().max_w_full().flex().flex_col().gap_1()
                                         .child(div().truncate().text_size(px(27.)).font_weight(FontWeight::SEMIBOLD).child(title))
                                         .child(self.selection_summary(details, checked, cx)))
-                                    .child(div().flex().flex_shrink_0().items_center().gap_2()
+                                    .child(div().flex().flex_wrap().max_w_full().items_center().justify_end().gap_2().ml_auto()
+                                        .when_some(self.bucket_search.as_ref(), |d, _| d.child(
+                                            Button::new("leave-search").small().outline().label("Back to folder")
+                                                .on_click(cx.listener(|this, _, window, cx| this.leave_search(window, cx)))))
                                         .when(checked > 1, |d| d
+                                            .child(icon_button("relocate-selection", "copy", "Copy or move selection")
+                                                .disabled(self.transferring())
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    let entries = this.checked_entries(cx);
+                                                    this.relocate_dialog(entries, window, cx);
+                                                })))
                                             .child(self.delete_button(checked, cx))
                                             .child(self.download_button(checked, cx)))
-                                        .when(!demo && loc.bucket.is_some(), |d| d.child(self.new_folder_button(cx)))),
+                                        .when(!demo && loc.bucket.is_some(), |d| d
+                                            .child(self.new_folder_button(cx))
+                                            .child(self.upload_button(cx)))),
                             )
                             .when(!self.grid || loc.bucket.is_some(), |d| d.child(self.table_header(compact_table, visible_file_count, cx)))
                             .child(
@@ -520,14 +739,18 @@ impl Explorer {
                                     })
                                     .when(entries.is_empty() && !self.loading && self.error.is_none(), |d| {
                                         let filtered = !self.search.read(cx).value().trim().is_empty();
-                                        let (title, hint) = if filtered {
+                                        let (title, hint) = if self.bucket_search.is_some() && self.next.is_some() {
+                                            ("No matches in the scanned pages", "Continue search to scan more objects.")
+                                        } else if self.bucket_search.is_some() {
+                                            ("No matching objects", "Try another search term.")
+                                        } else if filtered {
                                             ("No matching items", "Change the filter or load more items.")
                                         } else if loc.bucket.is_none() {
                                             ("No buckets found", "Create a bucket in your provider, or edit the connection to open a bucket by name.")
                                         } else {
                                             ("This folder is empty", "Upload files here to get started.")
                                         };
-                                        d.child(empty_state(if filtered { "search" } else { "folder" }, title, hint))
+                                        d.child(empty_state(if filtered || self.bucket_search.is_some() { "search" } else { "folder" }, title, hint))
                                     })
                                     .when(!entries.is_empty(), |d| {
                                         if self.grid {
@@ -538,7 +761,7 @@ impl Explorer {
                                         }
                                     })
                                     .when(self.next.is_some(), |d| d.child(div().py_3().flex().justify_center()
-                                        .child(Button::new("load-more").small().outline().label(if self.loading { "Loading…" } else { "Load more" })
+                                        .child(Button::new("load-more").small().outline().label(if self.loading { "Loading…" } else if self.bucket_search.is_some() { "Continue search" } else { "Load more" })
                                             .disabled(self.loading)
                                             .on_click(cx.listener(|this, _, _, cx| this.fetch(true, cx)))))),
                             ),
@@ -549,13 +772,19 @@ impl Explorer {
             .child(
                 div().h(px(33.)).flex_shrink_0().px_5().flex().items_center().justify_between()
                     .border_t_1().border_color(rgb(LINE)).bg(rgb(WASH)).text_size(px(11.)).text_color(rgb(MUTED))
-                    .child(if self.loading { "Loading…".to_string() } else if self.next.is_some() { format!("{count} loaded") } else { count })
+                    .child(if self.bucket_search.is_some() {
+                        let matches = entries.len();
+                        let pages = self.search_pages;
+                        if self.loading { format!("Searching… · {pages} pages checked") }
+                        else { format!("{matches} {} · {pages} {} checked", if matches == 1 { "match" } else { "matches" }, if pages == 1 { "page" } else { "pages" }) }
+                    } else if self.loading { "Loading…".to_string() } else if self.next.is_some() { format!("{count} loaded") } else { count })
                     .child(div().flex().items_center().gap_2().child(icon(if demo { "flask-conical" } else { "database" }, 12.))
                         .child(if demo { "Sample bucket" } else { "S3 connection" })),
             )
     }
 
-    fn toolbar(&self, left_inset: Pixels, cx: &Context<Self>) -> Div {
+    fn toolbar(&self, left_inset: Pixels, compact: bool, cx: &Context<Self>) -> Div {
+        let divider = || div().w(px(1.)).h(px(23.)).bg(rgb(LINE)).flex_shrink_0();
         let mut breadcrumb = div()
             .flex()
             .items_center()
@@ -616,7 +845,7 @@ impl Explorer {
             .flex_shrink_0()
             .pl(left_inset)
             .pr_4()
-            .gap_3()
+            .gap(px(if compact { 8. } else { 12. }))
             .border_b_1()
             .border_color(rgb(LINE))
             .bg(rgb(CANVAS))
@@ -627,7 +856,7 @@ impl Explorer {
                     .gap_1()
                     .child(
                         icon_button("back", "chevron-left", "Back")
-                            .disabled(self.history.is_empty())
+                            .disabled(self.history.is_empty() && self.bucket_search.is_none())
                             .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
                     )
                     .child(
@@ -644,13 +873,69 @@ impl Explorer {
                             .on_click(cx.listener(|this, _, _, cx| this.fetch(false, cx))),
                     ),
             )
-            .child(div().w(px(1.)).h(px(23.)).bg(rgb(LINE)).flex_shrink_0())
+            .child(divider())
+            .when(self.active.is_some(), |toolbar| {
+                toolbar
+                    .child(
+                        Button::new("go-path")
+                            .ghost()
+                            .small()
+                            .compact()
+                            .icon(kit_icon("go-to-search"))
+                            .label("Go to path")
+                            .tooltip("Go to S3 path")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.go_dialog(window, cx)),
+                            ),
+                    )
+                    .child(divider())
+            })
+            .when(
+                self.active.is_some() && self.location.bucket.is_some(),
+                |toolbar| {
+                    toolbar.child(
+                        view_button(
+                            "pin-folder",
+                            "star",
+                            if self.pinned_here() {
+                                "Unpin folder"
+                            } else {
+                                "Pin folder"
+                            },
+                            self.pinned_here(),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_pin(cx))),
+                    )
+                },
+            )
             .child(div().flex_1().min_w_0().child(breadcrumb))
             .child(
                 div()
-                    .w(px(160.))
+                    .flex()
+                    .items_center()
+                    .gap_1()
                     .flex_shrink_0()
-                    .child(Input::new(&self.search).small().prefix(kit_icon("search"))),
+                    .child(
+                        div()
+                            .w(px(if compact { 112. } else { 160. }))
+                            .child(Input::new(&self.search).small().prefix(kit_icon("search"))),
+                    )
+                    .when(
+                        self.active.is_some() && self.location.bucket.is_some(),
+                        |search| {
+                            search.child(
+                                Button::new("bucket-search")
+                                    .outline()
+                                    .small()
+                                    .compact()
+                                    .label("Search bucket")
+                                    .tooltip("Search all folders in this bucket")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.search_dialog(window, cx)
+                                    })),
+                            )
+                        },
+                    ),
             )
             .child(
                 div()
@@ -794,7 +1079,11 @@ impl Explorer {
 
     fn entry(&self, entry: &Entry, grid: bool, compact: bool, cx: &Context<Self>) -> Stateful<Div> {
         let target = entry.clone();
-        let name = entry.name().to_owned();
+        let name = if self.bucket_search.is_some() {
+            entry.key.clone()
+        } else {
+            entry.name().to_owned()
+        };
         let marker = entry_marker(entry, if grid { 40. } else { 28. });
         let active = self
             .selected
@@ -946,6 +1235,44 @@ impl Explorer {
                         this.confirm_delete(vec![delete.clone()], window, cx);
                     })),
             )
+    }
+
+    fn upload_button(&self, cx: &Context<Self>) -> Button {
+        let disabled_hint = if self.deleting() {
+            Some("Wait for the current operation to finish")
+        } else if self.upload_target().is_none() {
+            Some("Connect to the bucket to upload files")
+        } else {
+            None
+        };
+        explorer_button(
+            "upload",
+            rgb(BLUE).into(),
+            CANVAS,
+            BLUE_HOVER,
+            BLUE_PRESSED,
+            cx,
+        )
+        .h(px(36.))
+        .px_3()
+        .when_some(disabled_hint, |button, hint| {
+            button
+                .disabled(true)
+                .bg(rgb(WASH))
+                .border_color(rgb(LINE))
+                .tooltip(hint)
+        })
+        .child(button_label(
+            "arrow-up-from-line",
+            "Upload files",
+            if disabled_hint.is_some() {
+                DISABLED_TEXT
+            } else {
+                CANVAS
+            },
+            FontWeight::SEMIBOLD,
+        ))
+        .on_click(cx.listener(|this, _, _, cx| this.upload_prompt(cx)))
     }
 
     fn new_folder_button(&self, cx: &Context<Self>) -> Button {
@@ -1154,6 +1481,65 @@ impl Explorer {
                     .child(div().my_4().h(px(1.)).bg(rgb(LINE)))
                     .when(!address.is_empty(), |d| {
                         d.child(self.path_details(address, cx))
+                    })
+                    .when(
+                        self.active.is_some() && selected.is_some() && entry.kind != Kind::Bucket,
+                        |d| {
+                            let item = entry.clone();
+                            d.child(
+                                Button::new("relocate-object")
+                                    .small()
+                                    .outline()
+                                    .w_full()
+                                    .mb_2()
+                                    .label("Copy / move")
+                                    .disabled(self.transferring())
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.relocate_dialog(vec![item.clone()], window, cx)
+                                    })),
+                            )
+                        },
+                    )
+                    .when(
+                        self.bucket_search.is_some() && entry.kind == Kind::Object,
+                        |d| {
+                            let prefix = entry
+                                .key
+                                .rsplit_once('/')
+                                .map_or(String::new(), |(parent, _)| format!("{parent}/"));
+                            d.child(
+                                Button::new("search-result-folder")
+                                    .small()
+                                    .outline()
+                                    .w_full()
+                                    .mb_2()
+                                    .label("Open containing folder")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.navigate(
+                                            Location {
+                                                bucket: this.location.bucket.clone(),
+                                                prefix: prefix.clone(),
+                                            },
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                            )
+                        },
+                    )
+                    .when(self.active.is_some() && entry.kind == Kind::Object, |d| {
+                        let item = entry.clone();
+                        d.child(
+                            Button::new("object-info")
+                                .small()
+                                .outline()
+                                .w_full()
+                                .mb_2()
+                                .label("Metadata and versions")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.inspect_object(item.clone(), window, cx)
+                                })),
+                        )
                     })
                     .when(entry.kind == Kind::Object, |d| {
                         let file = entry.clone();

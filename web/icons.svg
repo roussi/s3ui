@@ -45,4 +45,17 @@
 <symbol id="list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></symbol>
 <symbol id="layout-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
 <symbol id="rotate-cw" viewBox="0 0 24 24"><path d="M20 7v5h-5m5 0a8 8 0 1 0-2 5"/></symbol>
+<symbol id="star" viewBox="0 0 24 24"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-2.9-5.6 2.9 1.1-6.2L3 9.6l6.2-.9z"/></symbol>
+<symbol id="go-to-search" viewBox="0 0 16 16">
+  <g fill="currentColor" stroke="none">
+    <path d="M7.978 2.268C9.733 2.882 11 4.534 11 6.499a4.48 4.48 0 0 1-.984 2.809l3.839 3.839a.5.5 0 0 1-.707.705L9.31 10.016A4.5 4.5 0 0 1 2 6.499c0-.528.1-1.03.268-1.5h.83c.036.1.074.2.13.29c-.14.378-.228.783-.228 1.21a3.5 3.5 0 0 0 7 0a3.49 3.49 0 0 0-2.229-3.253c.035-.06.088-.107.116-.174Q8 2.796 8 2.5c0-.078-.011-.155-.023-.232"/>
+    <path d="M4.5 0a.5.5 0 0 1 .354.147l2 2A.48.48 0 0 1 7 2.501a.5.5 0 0 1-.147.354l-2 2a.5.5 0 1 1-.708-.708l1.147-1.146H2.5a1.5 1.5 0 0 0-1.5 1.5v1a.501.501 0 1 1-1 0v-1a2.5 2.5 0 0 1 2.5-2.5h2.793L4.146.855A.502.502 0 0 1 4.5 0"/>
+  </g>
+</symbol>
+<symbol id="folder-connection" viewBox="0 0 16 16">
+  <g fill="none" stroke="#000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4.5 4.5H12c.83 0 1.5.67 1.5 1.5v.5m-7.5 7H2A1.5 1.5 0 0 1 .5 12V3.5a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v1"/>
+    <path d="M14.001 12.437a2 2 0 1 0-2.439-2.434M10.5 13.5l3-3m-3.497 1.062A2 2 0 1 0 12.437 14"/>
+  </g>
+</symbol>
 </svg>

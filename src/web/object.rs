@@ -23,6 +23,10 @@ pub struct ObjectQuery {
     pub bucket: Option<String>,
     pub key: String,
     pub cursor: Option<String>,
+    pub term: String,
+    pub version: Option<String>,
+    pub marker: Option<String>,
+    pub ticket: Option<String>,
 }
 
 impl ObjectQuery {
@@ -34,6 +38,10 @@ impl ObjectQuery {
                 "bucket" if !value.is_empty() => object.bucket = Some(value.into_owned()),
                 "key" => object.key = value.into_owned(),
                 "cursor" if !value.is_empty() => object.cursor = Some(value.into_owned()),
+                "term" => object.term = value.into_owned(),
+                "version" if !value.is_empty() => object.version = Some(value.into_owned()),
+                "marker" if !value.is_empty() => object.marker = Some(value.into_owned()),
+                "ticket" if !value.is_empty() => object.ticket = Some(value.into_owned()),
                 _ => {}
             }
         }
@@ -93,6 +101,10 @@ pub async fn stream(
             "Only single byte ranges are supported.",
         ));
     }
+    let etag = headers
+        .get(header::IF_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
     let permit = app.streams.clone().try_acquire_owned().map_err(|_| {
         ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -103,10 +115,13 @@ pub async fn stream(
     let (data_tx, data_rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(4);
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        match profile
-            .client
-            .stream_object(&bucket, &query.key, range.as_deref())
-        {
+        match profile.client.object_response(
+            &bucket,
+            &query.key,
+            range.as_deref(),
+            query.version.as_deref(),
+            etag.as_deref(),
+        ) {
             Ok(response) => {
                 let (meta, body) = response.into_parts();
                 if meta_tx.send(Ok(meta)).is_err() {
@@ -115,6 +130,17 @@ pub async fn stream(
                 let mut reader = body.into_reader();
                 let mut buffer = vec![0; STREAM_CHUNK];
                 loop {
+                    if progress
+                        .as_ref()
+                        .is_some_and(|job| job.cancellation.requested())
+                    {
+                        let message = "Download canceled.";
+                        let _ = data_tx.blocking_send(Err(std::io::Error::other(message)));
+                        if let Some(job) = &progress {
+                            job.finish(Err(message.into()));
+                        }
+                        break;
+                    }
                     let chunk = match reader.read(&mut buffer) {
                         Ok(0) => {
                             if let Some(progress) = &progress {
@@ -158,6 +184,7 @@ pub async fn stream(
         header::CONTENT_LENGTH,
         header::CONTENT_RANGE,
         header::ACCEPT_RANGES,
+        header::ETAG,
     ] {
         if let Some(value) = meta.headers.get(&header) {
             response = response.header(header, value);
@@ -279,6 +306,38 @@ where
     B: Body<Data = Bytes> + Send + Unpin + 'static,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
+    let job = query
+        .ticket
+        .as_deref()
+        .map(|ticket| {
+            let id = uuid::Uuid::parse_str(ticket).map_err(ApiError::bad)?;
+            let job = app.downloads.by_id(id)?;
+            job.begin_upload()?;
+            Ok::<_, ApiError>(job)
+        })
+        .transpose()?;
+    let result = upload_body(app, query, &mut body, job.clone()).await;
+    if let Some(job) = job {
+        job.finish(
+            result
+                .as_ref()
+                .map(|_| ())
+                .map_err(|error| error.message.clone()),
+        );
+    }
+    result
+}
+
+async fn upload_body<B>(
+    app: Arc<App>,
+    query: ObjectQuery,
+    body: &mut B,
+    job: Option<Arc<download::Download>>,
+) -> ApiResult
+where
+    B: Body<Data = Bytes> + Send + Unpin + 'static,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
     let bucket = query.file()?.to_owned();
     let profile = app.profile_for_bucket(&query.id, Some(&bucket))?;
     let permit = app.uploads.clone().try_acquire_owned().map_err(|_| {
@@ -306,6 +365,9 @@ where
         .await
         .map_err(|_| ApiError::new(StatusCode::REQUEST_TIMEOUT, "The browser upload timed out."))?
     {
+        if job.as_ref().is_some_and(|job| job.cancellation.requested()) {
+            return Err(ApiError::new(StatusCode::CONFLICT, "Upload canceled."));
+        }
         let frame = frame
             .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "The browser upload stopped."))?;
         let Ok(data) = frame.into_data() else {
@@ -326,7 +388,17 @@ where
         let _permit = permit;
         let size = profile
             .client
-            .upload(&bucket, &query.key, temp.path(), |_| {})
+            .upload_controlled(
+                &bucket,
+                &query.key,
+                temp.path(),
+                job.as_ref().map(|job| &job.cancellation),
+                |update| {
+                    if let Some(job) = &job {
+                        job.upload_progress(update);
+                    }
+                },
+            )
             .map_err(ApiError::upstream)?;
         json_reply(&json!({ "size": size }))
     })

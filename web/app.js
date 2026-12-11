@@ -60,6 +60,335 @@ async function api(path, query, options) {
   return result;
 }
 
+const workspaceDialog = $('workspace-dialog');
+const workspaceContent = $('workspace-content');
+let folderPins = [];
+try {
+  const saved = JSON.parse(localStorage.getItem('s3ui-folder-pins') || '[]');
+  if (Array.isArray(saved)) folderPins = saved.filter(pin => typeof pin?.id === 'string' &&
+    typeof pin.bucket === 'string' && typeof pin.prefix === 'string');
+} catch { /* Pinned folders are available for this session. */ }
+
+function storePins() {
+  try { localStorage.setItem('s3ui-folder-pins', JSON.stringify(folderPins)); } catch {}
+  renderPins();
+  renderLocation();
+}
+
+function isCurrentPin({id, bucket, prefix}) {
+  return id === model.profile?.id && bucket === model.bucket && prefix === model.prefix;
+}
+
+function updatePinSelection() {
+  for (const link of $('pin-list').querySelectorAll('.pin-link')) {
+    if (isCurrentPin(link.dataset)) link.setAttribute('aria-current', 'location');
+    else link.removeAttribute('aria-current');
+  }
+}
+
+function setPinsExpanded(expanded) {
+  $('pins-toggle').setAttribute('aria-expanded', String(expanded));
+  $('pin-list').inert = !expanded;
+}
+
+$('pins-toggle').onclick = () => setPinsExpanded($('pin-list').inert);
+
+function renderPins() {
+  const list = $('pin-list');
+  const rows = folderPins.flatMap(pin => {
+    const profile = model.profiles.find(item => item.id === pin.id);
+    if (!profile) return [];
+
+    const row = element('div', 'pin-row');
+    const address = 's3://' + pin.bucket + '/' + pin.prefix;
+    const prefix = pin.prefix.replace(/\/+$/, '');
+    const separator = prefix.lastIndexOf('/');
+    const name = prefix.slice(separator + 1) || pin.bucket;
+    const context = prefix ? pin.bucket + (separator > 0 ? '/' + prefix.slice(0, separator) : '') : profile.name;
+    const link = button('', 'pin-link', () => {
+      if (profile.bucket && profile.bucket !== pin.bucket) {
+        notify('This connection is scoped to a different bucket.');
+        return;
+      }
+      if (profile !== model.profile) selectProfile(profile);
+      navigate(pin.bucket, pin.prefix);
+    });
+
+    link.dataset.id = pin.id;
+    link.dataset.bucket = pin.bucket;
+    link.dataset.prefix = pin.prefix;
+    link.title = profile.name + ' · ' + address;
+    const glyph = element('span', 'pin-icon');
+    glyph.append(icon('folder'));
+    const text = element('span', 'pin-text');
+    text.append(element('span', 'pin-name truncate', name), element('span', 'pin-context truncate', context));
+    link.append(glyph, text);
+
+    const remove = iconButton('Unpin ' + address, 'x', () => {
+      const index = [...list.children].indexOf(row);
+      folderPins = folderPins.filter(item => item !== pin);
+      storePins();
+      const links = [...list.querySelectorAll('.pin-link')];
+      (links[Math.min(index, links.length - 1)] || $('add')).focus();
+    });
+    remove.classList.add('pin-remove');
+    row.append(link, remove);
+    return [row];
+  });
+  $('pins').hidden = !rows.length;
+  if (!rows.length) setPinsExpanded(false);
+  list.replaceChildren(...rows);
+  updatePinSelection();
+}
+
+$('pin-folder').onclick = () => {
+  if (!model.bucket) return;
+  const existing = folderPins.find(isCurrentPin);
+  if (existing) folderPins = folderPins.filter(pin => pin !== existing);
+  else folderPins.push({id: model.profile.id, bucket: model.bucket, prefix: model.prefix});
+  storePins();
+};
+
+function folderPath(value) {
+  const match = /^s3:\/\/([A-Za-z0-9._-]+)(?:\/(.*))?$/.exec(value.trim());
+  if (!match || ['.', '..'].includes(match[1])) throw new Error('Enter a folder path beginning with s3://.');
+  const prefix = match[2] ? match[2].replace(/\/?$/, '/') : '';
+  if (new TextEncoder().encode(prefix).length > 1024 || prefix.split('/').some(part => part === '.' || part === '..')) {
+    throw new Error('Enter a valid S3 folder prefix.');
+  }
+  return {bucket: match[1], prefix};
+}
+
+function showWorkspaceDialog(title, body) {
+  $('workspace-title').textContent = title;
+  workspaceContent.replaceChildren(body);
+  workspaceDialog.showModal();
+}
+
+function dialogField(label, input) {
+  const field = element('label', 'workspace-field', label);
+  field.append(input);
+  return field;
+}
+
+function formAction(label) {
+  const submit = element('button', 'button primary', label);
+  submit.type = 'submit';
+  return submit;
+}
+
+function dialogStatus() {
+  const status = element('p', 'muted');
+  status.setAttribute('role', 'status');
+  return status;
+}
+
+function folderInput(current) {
+  const input = element('input');
+  input.required = true;
+  input.placeholder = 's3://bucket/folder/';
+  input.value = current;
+  const options = element('datalist');
+  options.id = 'workspace-pins';
+  for (const pin of folderPins.filter(pin => pin.id === model.profile.id)) {
+    const option = element('option');
+    option.value = 's3://' + pin.bucket + '/' + pin.prefix;
+    options.append(option);
+  }
+  if (options.childElementCount) input.setAttribute('list', options.id);
+  return {input, options};
+}
+
+$('go-path').onclick = () => {
+  const form = element('form', 'workspace-form');
+  const {input, options} = folderInput(model.bucket ? 's3://' + model.bucket + '/' + model.prefix : '');
+  const status = dialogStatus();
+  form.append(dialogField('Folder path', input), options, status, formAction('Go to folder'));
+  form.onsubmit = event => {
+    event.preventDefault();
+    try {
+      const path = folderPath(input.value);
+      if (model.profile.bucket && path.bucket !== model.profile.bucket) throw new Error('This connection is scoped to ' + model.profile.bucket + '.');
+      workspaceDialog.close();
+      navigate(path.bucket, path.prefix);
+    } catch (error) { status.textContent = error.message; }
+  };
+  showWorkspaceDialog('Go to S3 path', form);
+  input.focus();
+  input.select();
+};
+
+$('bucket-search').onclick = () => {
+  const scope = target('');
+  const container = element('div', 'workspace-form');
+  const form = element('form', 'workspace-form');
+  const input = element('input');
+  input.type = 'search';
+  input.required = true;
+  input.placeholder = 'File name or key';
+  const status = dialogStatus();
+  const results = element('ul', 'workspace-results');
+  let cursor, term, controller, pages;
+  let active = false;
+  const stop = button('Stop', 'button outline', () => controller?.abort());
+  const more = button('Continue search', 'button secondary', () => scan());
+  const submit = formAction('Search bucket');
+  function updateControls() {
+    stop.hidden = !active;
+    more.hidden = active || !cursor;
+    submit.disabled = active;
+  }
+  async function scan() {
+    active = true;
+    updateControls();
+    controller = new AbortController();
+    const signal = controller.signal;
+    let count = 0;
+    try {
+      do {
+        status.textContent = `Scanning ${scope.bucket} · ${pages} ${pages === 1 ? 'page' : 'pages'} checked`;
+        const page = await api('/api/search', {...scope, term, cursor}, {signal});
+        cursor = page.next;
+        pages++;
+        count++;
+        for (const entry of page.entries) {
+          const row = element('li');
+          const open = button(entry.key, 'button search-result', () => {
+            const prefix = entry.key.slice(0, entry.key.lastIndexOf('/') + 1);
+            workspaceDialog.close();
+            navigate(scope.bucket, prefix);
+          }, 'file');
+          open.title = entry.key;
+          row.append(open);
+          results.append(row);
+        }
+      } while (cursor && count < 8);
+      const matched = results.childElementCount;
+      status.textContent = `${matched} ${matched === 1 ? 'match' : 'matches'} · ${pages} ${pages === 1 ? 'page' : 'pages'} checked${cursor ? '' : ' · Search complete'}`;
+    } catch (error) {
+      status.textContent = signal.aborted ? 'Search stopped.' : error.message;
+    } finally { active = false; updateControls(); }
+  }
+  form.onsubmit = event => {
+    event.preventDefault();
+    term = input.value.trim();
+    if (!term) return;
+    cursor = null;
+    pages = 0;
+    results.replaceChildren();
+    scan();
+  };
+  updateControls();
+  form.append(dialogField('Search all folders in ' + scope.bucket, input), submit);
+  container.append(form, status, results, stop, more);
+  showWorkspaceDialog('Search bucket', container);
+  workspaceDialog.addEventListener('close', () => controller?.abort(), {once: true});
+  input.focus();
+};
+
+$('relocate-selection').onclick = () => relocateEntries(checkedEntries());
+
+function relocateEntries(entries) {
+  if (!entries.length || !model.bucket) return;
+  const source = target(model.prefix);
+  const form = element('form', 'workspace-form');
+  const {input, options} = folderInput('s3://' + model.bucket + '/' + model.prefix);
+  const operation = element('select');
+  const policy = element('select');
+  for (const [select, choices] of [[operation, [['copy', 'Copy'], ['move', 'Move']]],
+    [policy, [['skip', 'Skip existing objects'], ['replace', 'Replace existing objects'], ['keep_both', 'Keep both']]]]) {
+    for (const [value, label] of choices) {
+      const option = element('option', '', label);
+      option.value = value;
+      select.append(option);
+    }
+  }
+  const status = dialogStatus();
+  const submit = formAction('Copy items');
+  operation.onchange = () => { submit.textContent = operation.value === 'move' ? 'Move items' : 'Copy items'; };
+  form.append(element('p', 'muted', entries.length === 1 ? name(entries[0]) : entries.length + ' selected items'),
+    dialogField('Destination folder', input), options, dialogField('Operation', operation), dialogField('If a name already exists', policy), status, submit);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    try {
+      const destination = folderPath(input.value);
+      if (destination.bucket !== source.bucket) throw new Error('Choose a destination in the same bucket.');
+      status.textContent = 'Working…';
+      const report = await api('/api/relocate', source, {method: 'POST', body: JSON.stringify({
+        entries, destination, moving: operation.value === 'move', conflict: policy.value,
+      })});
+      status.textContent = report.completed + ' completed · ' + report.skipped + ' skipped' +
+        (report.errors.length ? ' · ' + report.errors.length + ' failed' : '');
+      submit.disabled = true;
+      if (report.errors.length) {
+        const errors = element('ul', 'workspace-results');
+        errors.append(...report.errors.map(error => element('li', '', error)));
+        form.append(errors);
+      }
+      if (model.profile?.id === source.id && model.bucket === source.bucket) loadItems(false, true);
+    } catch (error) {
+      status.textContent = error.message;
+      submit.disabled = false;
+    }
+  };
+  showWorkspaceDialog('Copy or move items', form);
+  input.focus();
+}
+
+function inspectObject(entry) {
+  const query = target(entry.key);
+  const body = element('div', 'workspace-form');
+  const controller = new AbortController();
+  const signal = controller.signal;
+  for (const [title, route] of [['Metadata', '/api/metadata'], ['Tags', '/api/tags']]) {
+    const section = element('section', 'object-info-section');
+    const content = element('dl', 'object-info-values');
+    section.append(element('h3', '', title), content);
+    content.textContent = 'Loading…';
+    api(route, query, {signal}).then(value => {
+      content.replaceChildren();
+      const fields = Object.entries(value.headers || value);
+      if (!fields.length) content.textContent = 'None';
+      for (const [key, value] of fields) detailsPair(content, key, value);
+    }).catch(error => { if (!signal.aborted) content.textContent = error.message; });
+    body.append(section);
+  }
+  const versions = element('section', 'object-info-section');
+  const rows = element('ul', 'workspace-results');
+  const status = dialogStatus();
+  let next;
+  const more = button('Load more versions', 'button secondary', () => loadVersions());
+  more.hidden = true;
+  async function loadVersions() {
+    more.hidden = true;
+    status.textContent = 'Loading versions…';
+    try {
+      const page = await api('/api/versions', {...query, marker: next?.key, cursor: next?.version}, {signal});
+      next = page.next;
+      for (const version of page.items) {
+        const row = element('li', 'version-row');
+        const label = version.Deleted ? 'Delete marker' : version.IsLatest ? 'Current version' : 'Previous version';
+        row.append(element('strong', '', label), element('small', 'muted', version.LastModified + ' · ' + version.VersionId));
+        if (!version.Deleted) {
+          const download = element('a', 'button outline', 'Download version');
+          download.href = url('/api/download', {...query, version: version.VersionId});
+          download.download = name(entry);
+          row.append(download);
+        }
+        rows.append(row);
+      }
+      more.hidden = !next;
+      status.textContent = rows.childElementCount ? '' : 'No versions returned.';
+    } catch (error) { if (!signal.aborted) status.textContent = error.message; }
+  }
+  versions.append(element('h3', '', 'Versions'), status, rows, more);
+  body.append(versions);
+  showWorkspaceDialog(name(entry), body);
+  workspaceDialog.addEventListener('close', () => controller.abort(), {once: true});
+  loadVersions();
+}
+
 let noticeTimer;
 function notify(message) {
   clearTimeout(noticeTimer);
@@ -145,7 +474,7 @@ function renderConnections() {
     activate.append(element('span', '', profile.name));
     if (model.profile?.id === profile.id) activate.setAttribute('aria-current', 'true');
     activate.title = profile.name;
-    row.append(activate, iconButton('Edit ' + profile.name, 'pencil', () => openConnection(profile)));
+    row.append(activate, iconButton('Edit ' + profile.name, 'folder-connection', () => openConnection(profile)));
     return row;
   }));
 }
@@ -157,6 +486,7 @@ function headingName() {
 function renderLocation() {
   const active = Boolean(model.profile);
   $('heading').hidden = !active;
+  $('upload').hidden = !model.bucket;
   $('upload').disabled = !model.bucket;
   $('new-folder').hidden = !model.bucket;
   $('new-folder').disabled = model.loading;
@@ -164,6 +494,15 @@ function renderLocation() {
   $('back').disabled = !model.history.length || model.loading;
   $('up').disabled = !model.bucket || (!model.prefix && Boolean(model.profile?.bucket)) || model.loading;
   $('refresh').disabled = !active || model.loading;
+  $('go-path').disabled = !active;
+  $('bucket-search').hidden = !model.bucket;
+  $('pin-folder').hidden = !model.bucket;
+  const pinned = folderPins.some(isCurrentPin);
+  updatePinSelection();
+  $('pin-folder').classList.toggle('selected', pinned);
+  $('pin-folder').setAttribute('aria-pressed', String(pinned));
+  $('pin-folder').setAttribute('aria-label', pinned ? 'Unpin folder' : 'Pin folder');
+  $('pin-folder').title = pinned ? 'Unpin folder' : 'Pin folder';
   $('location').textContent = active ? headingName() : '';
   $('endpoint-status').hidden = !active;
   const crumbs = $('breadcrumbs');
@@ -211,8 +550,7 @@ function renderListing() {
       button('Retry', 'button secondary', () => loadItems())));
   } else if (!entries.length) {
     content.append(emptyState('folder', model.filtering ? 'No matching items' : model.bucket ? 'This location is empty' : 'No buckets found',
-      model.filtering ? 'Try another filter.' : model.bucket ? 'Upload files to add objects here.' : '',
-      !model.filtering && model.bucket ? button('Upload files', 'button secondary', () => $('upload-input').click(), 'arrow-up-from-line') : null));
+      model.filtering ? 'Try another filter.' : model.bucket ? 'Upload files to add objects here.' : ''));
   } else {
     content.append(model.grid ? renderGrid(entries) : renderTable(entries));
   }
@@ -375,11 +713,11 @@ function setViewMode(grid) {
   renderListing();
 }
 
-$('sidebar-toggle').onclick = () => {
+$('sidebar-toggle').onclick = event => {
   const sidebar = $('connections-sidebar');
-  sidebar.hidden = !sidebar.hidden;
-  $('sidebar-toggle').setAttribute('aria-expanded', String(!sidebar.hidden));
-  sidebar.parentElement.classList.toggle('sidebar-hidden', sidebar.hidden);
+  const collapsed = sidebar.closest('.workspace').classList.toggle('sidebar-hidden');
+  sidebar.inert = collapsed;
+  event.currentTarget.setAttribute('aria-expanded', String(!collapsed));
 };
 $('list-view').onclick = () => setViewMode(false);
 $('grid-view').onclick = () => setViewMode(true);
@@ -403,6 +741,8 @@ function updateSelection() {
   const count = model.checked.size;
   $('download').hidden = count < 2;
   $('delete').hidden = count < 2;
+  $('relocate-selection').hidden = count < 2;
+  $('relocate-selection').disabled = model.loading;
   $('download').disabled = model.loading;
   $('delete').disabled = model.loading;
   $('download').lastChild.textContent = `Download (${count})`;
@@ -470,7 +810,10 @@ function renderDetails(entry) {
     const metadata = element('dl', 'detail-metadata');
     detailsPair(metadata, 'Size', bytes(item.size));
     detailsPair(metadata, 'Modified', date(item.modified));
-    data.append(metadata);
+    data.append(metadata, button('Metadata and versions', 'button detail-preview outline', () => inspectObject(item)));
+  }
+  if (entry && entry.kind !== 'bucket') {
+    data.append(button('Copy / move', 'button detail-preview outline', () => relocateEntries([entry]), 'copy'));
   }
   if (!entry) data.append(element('p', 'muted', 'Select an item to see its details.'));
   body.append(data);
@@ -619,6 +962,7 @@ connectionForm.onsubmit = async event => {
     const index = model.profiles.findIndex(old => old.id === profile.id);
     if (index >= 0) model.profiles[index] = profile;
     else model.profiles.push(profile);
+    renderPins();
     $('connection-dialog').close();
     selectProfile(profile, true);
   } catch (error) { formError(error.message); }
@@ -632,6 +976,8 @@ $('remove-connection').onclick = async () => {
   try {
     await api('/api/connection', {id: profile.id}, {method: 'DELETE'});
     model.profiles = model.profiles.filter(item => item.id !== profile.id);
+    folderPins = folderPins.filter(item => item.id !== profile.id);
+    storePins();
     $('connection-dialog').close();
     if (model.profile?.id === profile.id) selectProfile(model.profiles[0] || null, true);
     else renderConnections();
@@ -665,26 +1011,41 @@ async function saveDownload({title, location, selection, total}) {
 
   const item = {direction: 'download', title, location, selection, total, status: 'active',
     message: 'Preparing download…', progress: null};
+  item.started = performance.now();
   model.transfers.push(item);
   model.transferOpen = true;
   scheduleTransfers();
 
   try {
     const {ticket} = await api('/api/download-selection', null, {method: 'POST', body: JSON.stringify(selection)});
+    item.ticket = ticket;
+    if (item.cancelRequested) {
+      await cancelTransfer(item);
+      item.status = 'canceled';
+      item.message = 'Canceled';
+      scheduleTransfers();
+      return;
+    }
     const href = url('/api/download-selection', {ticket});
     if (destination) {
       const writable = await destination.createWritable();
       const monitor = new AbortController();
+      item.controller = new AbortController();
       watchSaveProgress(ticket, item, monitor.signal);
       try {
-        const response = await fetch(href);
+        const response = await fetch(href, {signal: item.controller.signal});
         if (!response.ok) throw new Error((await response.json()).error || 'The download stopped.');
-        await response.body.pipeTo(writable);
+        if (selection.keys.length === 1) {
+          await saveSingleObject(item, response, writable);
+        } else {
+          await response.body.pipeTo(writable, {signal: item.controller.signal});
+        }
       } catch (error) {
         await writable.abort().catch(() => {});
         throw error;
       } finally {
         monitor.abort();
+        item.controller = null;
       }
       item.status = 'done';
       item.message = 'Saved to ' + destination.name;
@@ -698,20 +1059,101 @@ async function saveDownload({title, location, selection, total}) {
       await watchBrowserDownload(ticket, item);
     }
   } catch (error) {
-    item.status = 'error';
-    item.message = error.message || 'The download stopped.';
+    item.status = item.cancelRequested ? 'canceled' : 'error';
+    item.message = item.cancelRequested ? 'Canceled' : error.message || 'The download stopped.';
   }
   scheduleTransfers();
+}
+
+async function saveSingleObject(item, firstResponse, writable) {
+  const etag = firstResponse.headers.get('etag');
+  const length = firstResponse.headers.get('content-length');
+  const total = length === null ? null : Number(length);
+  const signal = item.controller.signal;
+  let received = 0;
+  let retries = 0;
+  let response = firstResponse;
+  for (;;) {
+    const reader = response.body.getReader();
+    let interrupted;
+    try {
+      for (;;) {
+        let chunk;
+        try { chunk = await reader.read(); }
+        catch (error) { interrupted = error; break; }
+        if (chunk.done) {
+          if (total === null || received === total) {
+            await writable.close();
+            return;
+          }
+          interrupted = new Error('The object ended before the expected byte.');
+          break;
+        }
+        await writable.write(chunk.value);
+        received += chunk.value.byteLength;
+        if (item.resuming && total) {
+          item.progress = received / total;
+          item.message = transferMetrics(item, received, total);
+          scheduleTransfers();
+        }
+        if (total !== null && received > total) throw new Error('The object exceeded the expected size.');
+      }
+    } finally { reader.releaseLock(); }
+    if (signal.aborted || !etag || !/^".*"$/.test(etag) ||
+      total === null || !received || received >= total || retries++ === 2) throw interrupted;
+
+    item.resuming = true;
+    item.message = 'Resuming at ' + bytes(received) + '…';
+    scheduleTransfers();
+    const {id, bucket, keys: [key]} = item.selection;
+    response = await fetch(url('/api/download', {id, bucket, key}), {
+      signal, headers: {'Range': 'bytes=' + received + '-', 'If-Match': etag},
+    });
+    if (response.status !== 206 || response.headers.get('etag') !== etag ||
+        response.headers.get('content-range') !== `bytes ${received}-${total - 1}/${total}`) {
+      await response.body?.cancel();
+      throw new Error('S3 could not resume the same object at the expected byte.');
+    }
+  }
+}
+
+function transferMetrics(item, moved, total) {
+  const size = bytes(moved) + (total > 0 ? ' / ' + bytes(total) : '');
+  const elapsed = (performance.now() - item.started) / 1000;
+  if (elapsed < 0.5 || !moved || moved >= total) return size;
+  const rate = moved / elapsed;
+  const remaining = Math.ceil((total - moved) / rate);
+  const eta = remaining >= 60 ? Math.floor(remaining / 60) + 'm ' + remaining % 60 + 's' : remaining + 's';
+  return size + ' · ' + bytes(rate) + '/s · ' + eta + ' left';
+}
+
+async function cancelTransfer(item) {
+  item.cancelRequested = true;
+  if (item.status === 'queued') {
+    item.status = 'canceled';
+    item.message = 'Canceled';
+  } else {
+    item.message = 'Canceling…';
+  }
+  scheduleTransfers();
+  try {
+    if (item.ticket) await api('/api/cancel-transfer', {ticket: item.ticket}, {method: 'POST'});
+    item.controller?.abort();
+    item.request?.abort();
+  } catch (error) {
+    item.cancelRequested = false;
+    notify(error.message);
+  }
 }
 
 async function watchSaveProgress(ticket, item, signal) {
   while (!signal.aborted) {
     try {
       const transfer = await api('/api/download-progress', {ticket}, {signal});
-      if (signal.aborted) return;
+      if (signal.aborted || item.resuming) return;
       item.progress = item.total > 0 ? Math.min(transfer.bytes / item.total, 1) : null;
-      item.message = transfer.status === 'done' ? 'Finishing save…' : 'Downloading · ' + bytes(transfer.bytes) +
-        (item.total > 0 ? ' / ' + bytes(item.total) : '');
+      item.message = item.cancelRequested ? 'Canceling…' : transfer.status === 'done' ?
+        'Finishing save…' : transferMetrics(item, transfer.bytes, item.total);
       scheduleTransfers();
     } catch {
       // The response stream reports failures and decides the final save status.
@@ -738,7 +1180,8 @@ async function watchBrowserDownload(ticket, item) {
         item.progress = item.total > 0 ? Math.min(transfer.bytes / item.total, 1) : null;
         if (transfer.status === 'done') item.message = 'Sent to browser · ' + bytes(transfer.bytes);
         else if (transfer.status === 'error') item.message = transfer.error || 'The download stopped.';
-        else item.message = 'Downloading · ' + bytes(transfer.bytes) + (item.total > 0 ? ' / ' + bytes(item.total) : '');
+        else if (transfer.status === 'canceled') item.message = 'Canceled';
+        else item.message = item.cancelRequested ? 'Canceling…' : transferMetrics(item, transfer.bytes, item.total);
       }
     } catch {
       if (++misses >= 20) {
@@ -878,34 +1321,95 @@ function startUploads() {
     if (item.direction !== 'upload' || item.status !== 'queued') continue;
     uploading++;
     item.status = 'active';
-    item.message = 'Receiving file';
-    const request = new XMLHttpRequest();
-    request.open('PUT', url('/api/upload', item.target));
-    request.setRequestHeader('X-S3UI', '1');
-    request.responseType = 'json';
-    request.upload.onprogress = event => {
-      if (event.lengthComputable && event.total) item.progress = event.loaded / event.total;
-      scheduleTransfers();
-    };
-    request.upload.onload = () => {
-      item.progress = null;
-      item.message = 'Saving to S3';
-      scheduleTransfers();
-    };
-    request.onloadend = () => {
-      const ok = request.status >= 200 && request.status < 300;
-      const size = item.file.size;
-      item.status = ok ? 'done' : 'error';
-      item.message = ok ? 'Uploaded · ' + bytes(size) : request.response?.error || 'The upload stopped.';
-      uploading--;
-      if (ok && model.profile?.id === item.target.id && model.bucket === item.target.bucket &&
-        item.target.key === model.prefix + item.title) scheduleRefresh();
-      item.file = null;
-      startUploads();
-    };
-    request.send(item.file);
+    item.started = performance.now();
+    item.message = 'Preparing upload…';
+    uploadItem(item);
   }
   scheduleTransfers();
+}
+
+async function watchStorageUpload(item, ticket, monitor) {
+  item.started = performance.now();
+  while (!monitor.signal.aborted) {
+    try {
+      const transfer = await api('/api/download-progress', {ticket}, {signal: monitor.signal});
+      if (monitor.signal.aborted || item.cancelRequested || transfer.status !== 'active') return;
+      if (transfer.stage === 'streaming') {
+        item.progress = item.file.size ? transfer.bytes / item.file.size : null;
+        item.message = transferMetrics(item, transfer.bytes, item.file.size);
+      } else {
+        item.message = transfer.stage === 'preparing' ? 'Preparing upload for S3…' : 'Saving to S3…';
+      }
+      scheduleTransfers();
+    } catch { /* The upload response owns the final status. */ }
+    await new Promise(resolve => setTimeout(resolve, 600));
+  }
+}
+
+async function uploadItem(item) {
+  try {
+    const {ticket} = await api('/api/upload-ticket', null, {method: 'POST'});
+    item.ticket = ticket;
+    if (item.cancelRequested) {
+      await cancelTransfer(item);
+      item.status = 'canceled';
+      item.message = 'Canceled';
+      return;
+    }
+    await new Promise(resolve => {
+      const request = new XMLHttpRequest();
+      const monitor = new AbortController();
+      item.request = request;
+      request.open('PUT', url('/api/upload', {...item.target, ticket}));
+      request.setRequestHeader('X-S3UI', '1');
+      request.responseType = 'json';
+      request.upload.onprogress = event => {
+        if (event.lengthComputable && event.total) {
+          item.progress = event.loaded / event.total;
+          item.message = transferMetrics(item, event.loaded, event.total);
+        }
+        scheduleTransfers();
+      };
+      request.upload.onload = () => {
+        item.progress = null;
+        item.message = 'Saving to S3';
+        watchStorageUpload(item, ticket, monitor);
+        scheduleTransfers();
+      };
+      request.onloadend = () => {
+        monitor.abort();
+        const ok = request.status >= 200 && request.status < 300;
+        item.status = ok ? 'done' : item.cancelRequested ? 'canceled' : 'error';
+        item.message = ok ? 'Uploaded · ' + bytes(item.file.size) :
+          item.cancelRequested ? 'Canceled' : request.response?.error || 'The upload stopped.';
+        if (ok && model.profile?.id === item.target.id && model.bucket === item.target.bucket &&
+          item.target.key === model.prefix + item.title) scheduleRefresh();
+        if (ok) item.file = null;
+        resolve();
+      };
+      request.send(item.file);
+    });
+  } catch (error) {
+    item.status = item.cancelRequested ? 'canceled' : 'error';
+    item.message = item.cancelRequested ? 'Canceled' : error.message;
+  } finally {
+    item.request = null;
+    uploading--;
+    startUploads();
+  }
+}
+
+function retryTransfer(item) {
+  if (item.direction === 'download') {
+    saveDownload(item);
+  } else if (item.file && item.file.size <= 5_000_000_000) {
+    item.ticket = null;
+    item.cancelRequested = false;
+    item.status = 'queued';
+    item.message = 'Queued';
+    item.progress = null;
+    startUploads();
+  }
 }
 
 let refreshTimer;
@@ -929,6 +1433,7 @@ function renderTransfers() {
   const active = model.transfers.filter(item => item.status === 'active').length;
   const queued = model.transfers.filter(item => item.status === 'queued').length;
   const failed = model.transfers.filter(item => item.status === 'error').length;
+  const completed = model.transfers.filter(item => item.status === 'done').length;
   const heading = element('div', 'transfer-heading');
   const summary = [active && active + ' active', queued && queued + ' queued', failed && failed + ' failed']
     .filter(Boolean).join(' · ');
@@ -951,7 +1456,11 @@ function renderTransfers() {
     const content = element('div', 'transfer-content');
     const titlebar = element('div', 'transfer-title');
     titlebar.append(title);
-    if (item.status === 'error' || item.status === 'done') {
+    if (item.status === 'active' || item.status === 'queued') {
+      const cancel = iconButton('Cancel ' + item.title, 'x', () => cancelTransfer(item));
+      cancel.disabled = Boolean(item.cancelRequested);
+      titlebar.append(cancel);
+    } else {
       titlebar.append(iconButton('Remove ' + item.title + ' from transfer history', 'x', () => {
         model.transfers = model.transfers.filter(transfer => transfer !== item);
         renderTransfers();
@@ -959,8 +1468,9 @@ function renderTransfers() {
     }
     content.append(titlebar, element('small', 'truncate muted', item.location),
       element('small', item.status === 'error' ? 'error' : item.status === 'done' ? 'success' : 'muted', item.message));
-    if (item.status === 'error' && item.direction === 'download') {
-      content.append(button('Retry download', 'button retry-download', () => saveDownload(item), 'rotate-cw'));
+    if (['error', 'canceled'].includes(item.status) && (item.direction === 'download' ||
+      (item.file && item.file.size <= 5_000_000_000))) {
+      content.append(button('Retry ' + item.direction, 'button retry-download', () => retryTransfer(item), 'rotate-cw'));
     }
     if (item.status === 'active') {
       const progress = element('progress');
@@ -979,7 +1489,6 @@ function renderTransfers() {
     renderTransfers();
   }, 'list-x');
   clear.disabled = !count;
-  const completed = count - failed;
   footer.append(element('small', 'muted', completed ? completed + ' completed' : 'No completed transfers'), clear);
   panel.append(rows, footer);
   rows.scrollTop = previous;
@@ -1220,6 +1729,7 @@ async function start() {
   renderListing();
   try {
     model.profiles = await api('/api/connections');
+    renderPins();
     if (model.profiles.length) selectProfile(model.profiles[0]);
     else renderConnections();
   } catch (error) {

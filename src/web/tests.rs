@@ -27,6 +27,23 @@ fn fixture() {
     mock("web-test-bucket/?delimiter=", 200,
         br#"<ListBucketResult><EncodingType>url</EncodingType><IsTruncated>false</IsTruncated><Contents><Key>data.csv</Key><Size>25</Size><LastModified>2026-01-02T03:04:05Z</LastModified></Contents></ListBucketResult>"#,
         |req| assert_eq!(req.method(), "GET"));
+    mock("web-test-bucket/?encoding-type=url&list-type=2", 200,
+        br#"<ListBucketResult><EncodingType>url</EncodingType><IsTruncated>true</IsTruncated><NextContinuationToken>page-two</NextContinuationToken><Contents><Key>deep%2Fdata.csv</Key><Size>19</Size><LastModified>2026-01-02T03:04:05Z</LastModified></Contents><Contents><Key>skip.txt</Key><Size>5</Size><LastModified>2026-01-02T03:04:05Z</LastModified></Contents></ListBucketResult>"#,
+        |req| assert!(!req.uri().query().unwrap().contains("delimiter")));
+    mock(
+        "web-test-bucket/data.csv?tagging=",
+        200,
+        b"<Tagging><TagSet><Tag><Key>environment</Key><Value>test</Value></Tag></TagSet></Tagging>",
+        |_| {},
+    );
+    mock("web-test-bucket/?encoding-type=url&max-keys=100&prefix=data.csv&versions=", 200,
+        br#"<ListVersionsResult><EncodingType>url</EncodingType><IsTruncated>false</IsTruncated><Version><Key>data.csv</Key><VersionId>old-1</VersionId><IsLatest>false</IsLatest><LastModified>2026-01-01T10:00:00Z</LastModified><Size>5</Size></Version><DeleteMarker><Key>data.csv</Key><VersionId>deleted-1</VersionId><IsLatest>true</IsLatest><LastModified>2026-01-02T10:00:00Z</LastModified></DeleteMarker><Version><Key>data.csv.bak</Key><VersionId>other</VersionId><IsLatest>true</IsLatest><LastModified>2026-01-01T10:00:00Z</LastModified><Size>6</Size></Version></ListVersionsResult>"#, |_| {});
+    mock(
+        "web-test-bucket/data.csv?versionId=old-1",
+        200,
+        b"old!\n",
+        |_| {},
+    );
     mock(
         "/web-test-bucket/data.csv",
         200,
@@ -166,6 +183,26 @@ fn web_workflow_persists_connections_and_transfers_objects() -> Result<()> {
         assert_eq!(reply.headers()[header::CONTENT_RANGE], "bytes 0-3/7");
         assert_eq!(reply.headers()[header::CONTENT_TYPE], "application/pdf");
         assert_eq!(reply.into_body().collect().await?.to_bytes(), b"%PDF".as_slice());
+
+        let matches = payload(send(&reloaded, Method::GET, &format!("/api/search{target}&term=DATA"), "").await).await;
+        assert_eq!(matches["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(matches["entries"][0]["key"], "deep/data.csv");
+        assert_eq!(matches["next"], "page-two");
+        let tags = payload(send(&reloaded, Method::GET, &format!("/api/tags{target}&key=data.csv"), "").await).await;
+        assert_eq!(tags["environment"], "test");
+        let versions = payload(send(&reloaded, Method::GET, &format!("/api/versions{target}&key=data.csv"), "").await).await;
+        assert_eq!(versions["items"].as_array().unwrap().len(), 2);
+        assert_eq!(versions["items"][0]["Deleted"], true);
+        assert_eq!(versions["items"][1]["VersionId"], "old-1");
+        let previous = send(&reloaded, Method::GET, &format!("/api/download{target}&key=data.csv&version=old-1"), "").await;
+        assert_eq!(previous.into_body().collect().await?.to_bytes(), b"old!\n".as_slice());
+
+        let pending = payload(send(&reloaded, Method::POST, "/api/download-selection", selection.to_string()).await).await;
+        let pending = pending["ticket"].as_str().unwrap();
+        let reply = send(&reloaded, Method::POST, &format!("/api/cancel-transfer?ticket={pending}"), "").await;
+        assert_eq!(reply.status(), StatusCode::NO_CONTENT);
+        let reply = send(&reloaded, Method::GET, &format!("/api/download-selection?ticket={pending}"), "").await;
+        assert_eq!(reply.status(), StatusCode::CONFLICT);
 
         let wrong_bucket = send(&reloaded, Method::GET, &format!("/api/list?id={id}&bucket=other-bucket"), "").await;
         assert_eq!(wrong_bucket.status(), StatusCode::FORBIDDEN);

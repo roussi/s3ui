@@ -53,6 +53,14 @@ Up to three uploads and three downloads run at the same time. Files of 64 MiB or
 
 Connection settings are stored under `~/Library/Application Support/S3UI` on macOS. Secret keys and session tokens are stored in the macOS Keychain. On other platforms, connections are held for the current session.
 
+## Browse and manage objects
+
+- **Go to S3 path** opens a folder from an `s3://bucket/prefix/` address. The star pins the current folder for the active connection. Pinned folders are saved locally on macOS and in the current browser profile on the web.
+- **Search bucket** matches object keys across nested prefixes. Use **Continue search** to scan more listing pages. **Filter items** still filters the current view.
+- **Copy / move** accepts a file, folder, or multiple checked files and a destination prefix in the same bucket. It supports **Skip existing**, **Replace**, and **Keep both**. Folder operations include nested objects. A move removes each source after its copy succeeds and reports partial failures.
+- **Metadata and versions** shows object headers, tags, and version history when the endpoint and credentials allow it. Older versions can be downloaded directly. Delete markers appear in the history.
+- **Transfers** supports cancellation and retry, with speed and estimated time remaining while bytes are moving. Single-object downloads can automatically resume a dropped stream when the endpoint returns a matching ETag and byte range. On the web this applies when S3UI writes through the save dialog API. Browser-managed downloads follow the browser’s behavior. ZIP downloads and uploads restart when retried.
+
 ## File previews in the native app
 
 Double-click a file, press **Enter** on its row, or choose **Preview file** in Details.

@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use super::*;
 
 const COPY_LIMIT: u64 = 5_000_000_000;
@@ -86,6 +88,33 @@ fn validate_key(key: &str) -> Result<()> {
 
 impl S3 {
     fn rename_file(&self, bucket: &str, source: &str, destination: &str) -> Result<()> {
+        let moved = self.relocate_file(bucket, source, destination, true, Conflict::Skip)?;
+        ensure!(moved, "An object with this name already exists.");
+        Ok(())
+    }
+
+    fn destination_exists(&self, bucket: &str, key: &str) -> Result<bool> {
+        match self.request("HEAD", Some(bucket), key, &[], &[], None) {
+            Ok(_) => Ok(true),
+            Err(error)
+                if error
+                    .downcast_ref::<HttpFailure>()
+                    .is_some_and(|e| e.status == 404) =>
+            {
+                Ok(false)
+            }
+            Err(error) => Err(error).context("Could not check the destination."),
+        }
+    }
+
+    fn relocate_file(
+        &self,
+        bucket: &str,
+        source: &str,
+        destination: &str,
+        moving: bool,
+        conflict: Conflict,
+    ) -> Result<bool> {
         let head = self.request("HEAD", Some(bucket), source, &[], &[], None)?;
         let headers = head.headers();
         let etag =
@@ -95,15 +124,26 @@ impl S3 {
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.parse::<u64>().ok())
             .context("S3 did not return the size of the original file.")?;
-        // Check for a collision even on compatible providers that ignore conditional copies.
-        match self.request("HEAD", Some(bucket), destination, &[], &[], None) {
-            Ok(_) => bail!("An object with this name already exists."),
-            Err(error)
-                if error
-                    .downcast_ref::<HttpFailure>()
-                    .is_some_and(|e| e.status == 404) => {}
-            Err(error) => return Err(error).context("Could not check the new name."),
+        let mut candidate = destination.to_owned();
+        if self.destination_exists(bucket, &candidate)? {
+            match conflict {
+                Conflict::Skip => return Ok(false),
+                Conflict::Replace => {}
+                Conflict::KeepBoth => {
+                    let mut available = false;
+                    for index in 2..=1000 {
+                        candidate = alternate_key(destination, index);
+                        validate_key(&candidate)?;
+                        if !self.destination_exists(bucket, &candidate)? {
+                            available = true;
+                            break;
+                        }
+                    }
+                    ensure!(available, "Could not find an available destination name.");
+                }
+            }
         }
+        let destination = candidate.as_str();
 
         let copy_source = format!("/{bucket}/{}", encode(source, true));
         let mut copy_headers = Vec::new();
@@ -136,18 +176,33 @@ impl S3 {
             if !tags.is_empty() {
                 copy_headers.push(("x-amz-tagging", &tags));
             }
-            self.copy_parts(bucket, destination, &copy_source, etag, size, &copy_headers)?;
+            self.copy_parts(
+                bucket,
+                destination,
+                parallel::MultipartCopy {
+                    source: &copy_source,
+                    etag,
+                    size,
+                    protect_destination: conflict != Conflict::Replace,
+                    headers: &copy_headers,
+                },
+            )?;
         } else {
             copy_headers.extend([
-                ("if-none-match", "*"),
-                ("x-amz-copy-source", &copy_source),
+                ("x-amz-copy-source", copy_source.as_str()),
                 ("x-amz-copy-source-if-match", etag),
             ]);
+            if conflict != Conflict::Replace {
+                copy_headers.push(("if-none-match", "*"));
+            }
             let result =
                 self.request("PUT", Some(bucket), destination, &[], &copy_headers, None)?;
             copied_etag(result)?;
         }
 
+        if !moving {
+            return Ok(true);
+        }
         // Recheck the version as well as the ETag before removing the current key.
         let current = self
             .request("HEAD", Some(bucket), source, &[], &[], None)
@@ -169,7 +224,7 @@ impl S3 {
             None,
         )
         .context("The copy succeeded, but S3 could not confirm removal of the original file.")?;
-        Ok(())
+        Ok(true)
     }
 
     fn copy_tags(
@@ -212,6 +267,130 @@ impl S3 {
             .collect::<Vec<_>>()
             .join("&"))
     }
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Conflict {
+    Skip,
+    Replace,
+    KeepBoth,
+}
+
+#[derive(Deserialize)]
+pub struct Relocation {
+    pub entries: Vec<Entry>,
+    pub destination: FolderPath,
+    pub moving: bool,
+    pub conflict: Conflict,
+}
+
+#[derive(Default, Serialize)]
+pub struct RelocationReport {
+    pub completed: usize,
+    pub skipped: usize,
+    pub errors: Vec<String>,
+}
+
+impl S3 {
+    fn folder_exists(&self, bucket: &str, prefix: &str) -> Result<bool> {
+        let listing = self.list_bucket(bucket, prefix, None, false)?;
+        Ok(!listing.entries.is_empty() || listing.next.is_some())
+    }
+
+    pub fn relocate(&self, bucket: &str, job: Relocation) -> Result<RelocationReport> {
+        let destination = FolderPath::parse(&job.destination.to_string())?;
+        ensure!(
+            destination.bucket == bucket,
+            "Choose a destination in the same bucket."
+        );
+        ensure!(!job.entries.is_empty(), "Choose files or folders first.");
+        let mut sources = BTreeMap::new();
+        // Build the plan first so changing a prefix never affects enumeration.
+        for entry in job.entries {
+            validate_key(&entry.key)?;
+            match entry.kind {
+                Kind::Object => {
+                    let target = format!("{}{}", destination.prefix, entry.name());
+                    sources.insert(entry.key, target);
+                }
+                Kind::Prefix => {
+                    ensure!(entry.key.ends_with('/'), "Choose a valid source folder.");
+                    ensure!(
+                        !destination.prefix.starts_with(&entry.key),
+                        "Choose a destination outside the source folder."
+                    );
+                    let mut target = format!("{}{}/", destination.prefix, entry.name());
+                    if job.conflict == Conflict::KeepBoth && self.folder_exists(bucket, &target)? {
+                        let original = target;
+                        let mut candidate = None;
+                        for index in 2..=1000 {
+                            let name = alternate_key(&original, index);
+                            validate_key(&name)?;
+                            if !self.folder_exists(bucket, &name)? {
+                                candidate = Some(name);
+                                break;
+                            }
+                        }
+                        target = candidate.context("Could not find an available folder name.")?;
+                    }
+                    let mut cursor = None;
+                    let mut seen = std::collections::HashSet::new();
+                    loop {
+                        let page =
+                            self.list_bucket(bucket, &entry.key, cursor.as_deref(), false)?;
+                        for item in page.entries {
+                            let relative = item.key.strip_prefix(&entry.key).context(
+                                "The endpoint returned an object outside the source folder.",
+                            )?;
+                            sources.insert(item.key.clone(), format!("{target}{relative}"));
+                        }
+                        cursor = page.next;
+                        let Some(token) = &cursor else { break };
+                        ensure!(
+                            seen.insert(token.clone()),
+                            "The endpoint repeated a folder listing cursor."
+                        );
+                    }
+                }
+                Kind::Bucket => bail!("Choose files or folders inside a bucket."),
+            }
+        }
+        let mut destinations = std::collections::HashSet::new();
+        for (source, target) in &sources {
+            validate_key(source)?;
+            validate_key(target)?;
+            ensure!(
+                !sources.contains_key(target)
+                    || (source == target && !job.moving && job.conflict == Conflict::KeepBoth),
+                "The destination overlaps the source selection."
+            );
+            ensure!(
+                destinations.insert(target),
+                "Multiple selected objects have the same destination."
+            );
+        }
+        let mut report = RelocationReport::default();
+        for (source, target) in sources {
+            match self.relocate_file(bucket, &source, &target, job.moving, job.conflict) {
+                Ok(true) => report.completed += 1,
+                Ok(false) => report.skipped += 1,
+                Err(error) => report.errors.push(format!("{source}: {error:#}")),
+            }
+        }
+        Ok(report)
+    }
+}
+
+fn alternate_key(key: &str, index: usize) -> String {
+    let (parent, name) = key
+        .rsplit_once('/')
+        .map_or(("", key), |(prefix, name)| (&key[..prefix.len() + 1], name));
+    if name.is_empty() {
+        return format!("{} ({index})/", parent.trim_end_matches('/'));
+    }
+    let dot = name.rfind('.').filter(|dot| *dot > 0).unwrap_or(name.len());
+    format!("{parent}{} ({index}){}", &name[..dot], &name[dot..])
 }
 
 fn object_etag(headers: &ureq::http::HeaderMap) -> Option<&str> {

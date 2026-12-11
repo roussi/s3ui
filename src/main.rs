@@ -11,6 +11,9 @@ use gpui::{
 use gpui_component::{Root, Theme};
 use rust_embed::RustEmbed;
 
+const HEADER_HEIGHT: f32 = 44.;
+const MACOS_TRAFFIC_LIGHT_RADIUS: f32 = 7.;
+
 #[derive(RustEmbed)]
 #[folder = "assets/"]
 struct Assets;
@@ -58,8 +61,11 @@ fn main() {
                 window_min_size: Some(size(px(820.), px(560.))),
                 titlebar: Some(gpui::TitlebarOptions {
                     title: Some("S3UI".into()),
-                    appears_transparent: false,
-                    traffic_light_position: Some(point(px(15.), px(14.))),
+                    appears_transparent: cfg!(target_os = "macos"),
+                    traffic_light_position: cfg!(target_os = "macos").then_some(point(
+                        px(9.),
+                        px(HEADER_HEIGHT / 2. - MACOS_TRAFFIC_LIGHT_RADIUS),
+                    )),
                 }),
                 ..Default::default()
             },

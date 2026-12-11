@@ -7,6 +7,8 @@ use gpui_component::{
 
 use gpui::prelude::FluentBuilder;
 
+use crate::HEADER_HEIGHT;
+
 use super::*;
 
 pub(super) const TEXT: u32 = 0x18263b;
@@ -24,14 +26,46 @@ const DISABLED_TEXT: u32 = 0x65758b;
 const BLUE_HOVER: u32 = 0x204fb7;
 const BLUE_PRESSED: u32 = 0x19439e;
 const CONTROL_RADIUS: f32 = 7.;
+const SIDEBAR_TOGGLE_SIZE: f32 = 28.;
+const SIDEBAR_TOGGLE_MARGIN: f32 = 12.;
+const MACOS_TRAFFIC_LIGHTS_WIDTH: f32 = 88.;
+const SIDEBAR_TRANSITION_DURATION: Duration = Duration::from_millis(220);
 
 impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let compact = window.viewport_size().width < px(1000.);
         let blocked = self.form.as_ref().is_some_and(|form| form.saving);
+        let (sidebar_progress, animating) = self.sidebar_progress(Instant::now());
+        if animating {
+            window.request_animation_frame();
+        } else {
+            self.sidebar_transition = None;
+        }
+        let sidebar_width = if compact { 192. } else { 228. };
+        let visible_sidebar_width = sidebar_width * sidebar_progress;
+        let collapsed_toggle_left = if cfg!(target_os = "macos") && !window.is_fullscreen() {
+            MACOS_TRAFFIC_LIGHTS_WIDTH
+        } else {
+            16.
+        };
+        let expanded_toggle_left = sidebar_width - SIDEBAR_TOGGLE_SIZE - SIDEBAR_TOGGLE_MARGIN;
+        let toggle_left = collapsed_toggle_left
+            + (expanded_toggle_left - collapsed_toggle_left) * sidebar_progress;
+        let toolbar_inset = px((toggle_left + SIDEBAR_TOGGLE_SIZE + SIDEBAR_TOGGLE_MARGIN
+            - visible_sidebar_width)
+            .max(16.));
         let content = match &self.form {
-            Some(form) => self.connection_form(form, cx).into_any_element(),
-            None => self.workspace(compact, cx).into_any_element(),
+            Some(form) => div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .pt(px(HEADER_HEIGHT * (1. - sidebar_progress)))
+                .child(self.connection_form(form, cx))
+                .into_any_element(),
+            None => self
+                .workspace(compact, toolbar_inset, cx)
+                .into_any_element(),
         };
         div()
             .relative()
@@ -61,6 +95,11 @@ impl Render for Explorer {
             .on_action(cx.listener(|this, _: &Upload, window, cx| {
                 if !window.has_active_dialog(cx) {
                     this.upload_prompt(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
+                if !window.has_active_dialog(cx) {
+                    this.toggle_sidebar(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &Previous, window, cx| {
@@ -97,16 +136,64 @@ impl Render for Explorer {
                 this.focus.focus(window);
                 cx.notify();
             }))
-            .child(self.sidebar(compact, blocked, cx))
+            .when(visible_sidebar_width > 0., |d| {
+                d.child(
+                    div()
+                        .w(px(visible_sidebar_width))
+                        .h_full()
+                        .flex_shrink_0()
+                        .overflow_hidden()
+                        .child(self.sidebar(sidebar_width, blocked, cx)),
+                )
+            })
             .child(content)
+            .child(
+                div()
+                    .absolute()
+                    .top(px((HEADER_HEIGHT - SIDEBAR_TOGGLE_SIZE) / 2.))
+                    .left(px(toggle_left))
+                    .child(
+                        Button::new("toggle-sidebar")
+                            .ghost()
+                            .small()
+                            .size(px(SIDEBAR_TOGGLE_SIZE))
+                            .rounded(px(SIDEBAR_TOGGLE_SIZE / 2.))
+                            .icon(kit_icon("panel-left"))
+                            .tooltip_with_action("Toggle sidebar", &ToggleSidebar, Some("Explorer"))
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                    ),
+            )
             .children(self.transfers_panel(cx))
             .children(Root::render_dialog_layer(window, cx))
     }
 }
 
 impl Explorer {
-    fn sidebar(&self, compact: bool, blocked: bool, cx: &Context<Self>) -> Div {
-        let width = if compact { 192. } else { 228. };
+    fn sidebar_progress(&self, now: Instant) -> (f32, bool) {
+        let target = if self.sidebar_open { 1. } else { 0. };
+        if let Some(transition) = &self.sidebar_transition {
+            let elapsed = now.duration_since(transition.started);
+            if elapsed < SIDEBAR_TRANSITION_DURATION {
+                let progress =
+                    ease_in_out(elapsed.as_secs_f32() / SIDEBAR_TRANSITION_DURATION.as_secs_f32());
+                return (
+                    transition.from + (target - transition.from) * progress,
+                    true,
+                );
+            }
+        }
+        (target, false)
+    }
+
+    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let (from, _) = self.sidebar_progress(now);
+        self.sidebar_open = !self.sidebar_open;
+        self.sidebar_transition = Some(SidebarTransition { started: now, from });
+        cx.notify();
+    }
+
+    fn sidebar(&self, width: f32, blocked: bool, cx: &Context<Self>) -> Div {
         let upload_hint = if self.form.is_some() {
             Some("Finish editing the connection to upload files")
         } else if self.deleting() {
@@ -129,6 +216,7 @@ impl Explorer {
             .flex()
             .flex_col()
             .bg(rgb(SIDE))
+            .pt(px(HEADER_HEIGHT))
             .border_r_1()
             .border_color(rgb(LINE))
             .child(
@@ -335,7 +423,7 @@ impl Explorer {
             )
     }
 
-    fn workspace(&self, compact: bool, cx: &Context<Self>) -> Stateful<Div> {
+    fn workspace(&self, compact: bool, toolbar_inset: Pixels, cx: &Context<Self>) -> Stateful<Div> {
         let selected = self.selected_entry();
         let loc = self.location.clone();
         let demo = self.active.is_none();
@@ -384,7 +472,7 @@ impl Explorer {
                         }
                     }))
             })
-            .child(self.toolbar(cx))
+            .child(self.toolbar(toolbar_inset, cx))
             .child(
                 div().flex_1().min_h_0().flex()
                     .child(
@@ -447,7 +535,7 @@ impl Explorer {
             )
     }
 
-    fn toolbar(&self, cx: &Context<Self>) -> Div {
+    fn toolbar(&self, left_inset: Pixels, cx: &Context<Self>) -> Div {
         let mut breadcrumb = div()
             .flex()
             .items_center()
@@ -504,9 +592,10 @@ impl Explorer {
         div()
             .flex()
             .items_center()
-            .h(px(62.))
+            .h(px(HEADER_HEIGHT))
             .flex_shrink_0()
-            .px_4()
+            .pl(left_inset)
+            .pr_4()
             .gap_3()
             .border_b_1()
             .border_color(rgb(LINE))
@@ -1185,49 +1274,106 @@ impl Explorer {
                             .border_color(rgb(LINE))
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap_3()
                             .when(form.editing.is_some(), |d| {
+                                let (background, foreground, hover, pressed, label) =
+                                    if form.confirm_remove {
+                                        (ERROR, CANVAS, 0x8e293a, 0x792333, "Confirm removal")
+                                    } else {
+                                        (0xfff3f5, ERROR, 0xffe6eb, 0xf9dbe1, "Remove connection")
+                                    };
                                 d.child(
-                                    Button::new("remove-connection")
-                                        .ghost()
-                                        .text_color(rgb(ERROR))
-                                        .disabled(form.saving)
-                                        .label(if form.confirm_remove {
-                                            "Confirm removal"
+                                    explorer_button(
+                                        "remove-connection",
+                                        rgb(background).into(),
+                                        foreground,
+                                        hover,
+                                        pressed,
+                                        cx,
+                                    )
+                                    .h(px(36.))
+                                    .px_3()
+                                    .disabled(form.saving)
+                                    .child(button_label(
+                                        "trash",
+                                        label,
+                                        if form.saving {
+                                            DISABLED_TEXT
                                         } else {
-                                            "Remove connection"
-                                        })
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.remove_connection(window, cx)
-                                        })),
+                                            foreground
+                                        },
+                                        FontWeight::MEDIUM,
+                                    ))
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| this.remove_connection(window, cx),
+                                    )),
                                 )
                             })
                             .child(div().flex_1())
                             .child(
-                                Button::new("cancel")
-                                    .outline()
-                                    .label("Cancel")
-                                    .disabled(form.saving)
-                                    .on_click(cx.listener(|this, _, window, cx| {
+                                explorer_button(
+                                    "cancel",
+                                    rgb(CANVAS).into(),
+                                    TEXT,
+                                    SIDEBAR_HOVER,
+                                    SIDEBAR_PRESSED,
+                                    cx,
+                                )
+                                .h(px(36.))
+                                .px_4()
+                                .border_color(rgb(LINE))
+                                .disabled(form.saving)
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(if form.saving {
+                                            DISABLED_TEXT
+                                        } else {
+                                            TEXT
+                                        }))
+                                        .child("Cancel"),
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
                                         this.form = None;
                                         this.focus.focus(window);
                                         cx.notify();
-                                    })),
+                                    },
+                                )),
                             )
                             .child(
-                                Button::new("save-connection")
-                                    .primary()
-                                    .label(if form.saving {
-                                        "Connecting…"
-                                    } else if form.editing.is_some() {
-                                        "Save connection"
-                                    } else {
-                                        "Connect"
-                                    })
-                                    .disabled(form.saving)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.save_form(window, cx)
-                                    })),
+                                explorer_button(
+                                    "save-connection",
+                                    rgb(BLUE).into(),
+                                    CANVAS,
+                                    BLUE_HOVER,
+                                    BLUE_PRESSED,
+                                    cx,
+                                )
+                                .h(px(36.))
+                                .px_4()
+                                .disabled(form.saving)
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(if form.saving {
+                                            DISABLED_TEXT
+                                        } else {
+                                            CANVAS
+                                        }))
+                                        .child(if form.saving {
+                                            "Connecting…"
+                                        } else if form.editing.is_some() {
+                                            "Save connection"
+                                        } else {
+                                            "Connect"
+                                        }),
+                                )
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.save_form(window, cx)),
+                                ),
                             ),
                     ),
             )

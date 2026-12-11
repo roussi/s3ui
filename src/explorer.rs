@@ -7,7 +7,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context as _, Result};
@@ -21,7 +21,16 @@ use transfers::{FileJob, TransferQueue};
 actions!(
     explorer,
     [
-        Search, Reload, Up, Open, Previous, Next, SelectAll, Deselect, Upload
+        Search,
+        Reload,
+        Up,
+        Open,
+        Previous,
+        Next,
+        SelectAll,
+        Deselect,
+        Upload,
+        ToggleSidebar
     ]
 );
 
@@ -32,6 +41,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("secondary-r", Reload, Some("Explorer")),
         KeyBinding::new("secondary-up", Up, Some("Explorer")),
         KeyBinding::new("secondary-u", Upload, Some("Explorer")),
+        KeyBinding::new("secondary-shift-s", ToggleSidebar, Some("Explorer")),
         KeyBinding::new("enter", Open, Some("Explorer")),
         KeyBinding::new("up", Previous, Some("Explorer")),
         KeyBinding::new("down", Next, Some("Explorer")),
@@ -138,6 +148,11 @@ struct Transfer {
     running: bool,
 }
 
+struct SidebarTransition {
+    started: Instant,
+    from: f32,
+}
+
 pub struct Explorer {
     focus: FocusHandle,
     search: Entity<InputState>,
@@ -155,6 +170,8 @@ pub struct Explorer {
     form: Option<Form>,
     selected: Option<(Kind, String)>,
     checked_files: HashSet<String>,
+    sidebar_open: bool,
+    sidebar_transition: Option<SidebarTransition>,
     inspector: bool,
     grid: bool,
     sort: Sort,
@@ -198,6 +215,8 @@ impl Explorer {
             form: None,
             selected: None,
             checked_files: HashSet::new(),
+            sidebar_open: true,
+            sidebar_transition: None,
             inspector: true,
             grid: false,
             sort: Sort::Name,

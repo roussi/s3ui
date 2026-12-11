@@ -254,6 +254,20 @@ where
                     .collect::<Vec<_>>(),
             )
         }
+        (Method::POST, "/api/connections/test") => {
+            let form: ProfileForm = json_body(body).await?;
+            let old = form.id.as_deref().map(|id| app.profile(id)).transpose()?;
+            blocking(move || {
+                let profile = form.build(old.as_ref()).map_err(ApiError::bad)?;
+                let bucket = &profile.connection().bucket;
+                profile
+                    .client
+                    .list((!bucket.is_empty()).then_some(bucket.as_str()), "", None)
+                    .map_err(ApiError::upstream)?;
+                json_reply(&json!({"message": "Connection test passed."}))
+            })
+            .await
+        }
         (Method::POST, "/api/connections") => {
             let form: ProfileForm = json_body(body).await?;
             blocking(move || {
@@ -311,6 +325,22 @@ where
                     .list(query.bucket.as_deref(), &query.key, query.cursor.as_deref())
                     .map_err(ApiError::upstream)?;
                 json_reply(&page)
+            })
+            .await
+        }
+        (Method::POST, "/api/download-link") => {
+            let seconds: u64 = json_body(body).await?;
+            let bucket = query
+                .bucket
+                .context("Choose a bucket.")
+                .map_err(ApiError::bad)?;
+            let profile = app.profile_for_bucket(&query.id, Some(&bucket))?;
+            blocking(move || {
+                let (url, expires) = profile
+                    .client
+                    .presign_download(&bucket, &query.key, seconds)
+                    .map_err(ApiError::upstream)?;
+                json_reply(&json!({"url": url, "expires": expires.to_rfc3339()}))
             })
             .await
         }

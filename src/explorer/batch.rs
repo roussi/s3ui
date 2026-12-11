@@ -93,6 +93,75 @@ impl Explorer {
         .detach();
     }
 
+    pub(super) fn download_folder(&mut self, entry: Entry, cx: &mut Context<Self>) {
+        let Some(target) = self.upload_target().filter(|_| !self.deleting()) else {
+            return;
+        };
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Download folder here".into()),
+        });
+        let (client, bucket, _) = target.clone();
+        cx.spawn(async move |entity, cx| {
+            let prepare = async {
+                let Some(directory) = picker.await??.and_then(|paths| paths.into_iter().next())
+                else {
+                    return Ok(None);
+                };
+                worker(move || -> Result<_> {
+                    let entries = client.folder_download(&bucket, &entry.key, None)?;
+                    let root = directory.join(entry.name());
+                    std::fs::create_dir(&root).with_context(|| {
+                        format!(
+                            "Could not create {}. Choose a destination without this folder.",
+                            root.display()
+                        )
+                    })?;
+                    let mut jobs = Vec::new();
+                    for (entry, relative) in entries {
+                        let destination = directory.join(&relative);
+                        if relative.ends_with('/') {
+                            std::fs::create_dir_all(&destination)?;
+                            continue;
+                        }
+                        if let Some(parent) = destination.parent() {
+                            std::fs::create_dir_all(parent)?;
+                        }
+                        jobs.push(FileJob::Download {
+                            name: relative,
+                            key: entry.key,
+                            destination,
+                            overwrite: false,
+                            size: entry.size,
+                            version: None,
+                        });
+                    }
+                    Ok(Some(jobs))
+                })
+                .await?
+            }
+            .await;
+            let _ = entity.update(cx, |this, cx| {
+                match prepare {
+                    Ok(Some(jobs)) if jobs.is_empty() => this.report(
+                        "Folder created",
+                        "This folder has no files to download.".into(),
+                        false,
+                    ),
+                    Ok(Some(jobs)) => this.start_file_transfers(jobs, target, cx),
+                    Ok(None) => (),
+                    Err(error) => {
+                        this.report("Could not prepare folder download", error.to_string(), true)
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn confirm_delete(
         &mut self,
         entries: Vec<Entry>,

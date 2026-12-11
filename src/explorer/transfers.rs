@@ -101,7 +101,11 @@ impl FileStatus {
 
 #[derive(Clone)]
 pub(super) enum FileJob {
-    Upload(PathBuf),
+    Upload {
+        path: PathBuf,
+        relative: String,
+        directory: bool,
+    },
     Download {
         key: String,
         name: String,
@@ -116,21 +120,18 @@ impl FileJob {
     fn destination(&self) -> Option<&PathBuf> {
         match self {
             Self::Download { destination, .. } => Some(destination),
-            Self::Upload(_) => None,
+            Self::Upload { .. } => None,
         }
     }
 
     fn row(&self, target: &(Arc<S3>, String, String), changed: Arc<AtomicBool>) -> TransferRow {
         let (_, bucket, prefix) = target;
         let (direction, name, key) = match self {
-            Self::Upload(path) => {
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                (
-                    Direction::Upload,
-                    name.to_string(),
-                    format!("{prefix}{name}"),
-                )
-            }
+            Self::Upload { relative, .. } => (
+                Direction::Upload,
+                relative.clone(),
+                format!("{prefix}{relative}"),
+            ),
             Self::Download { name, key, .. } => (Direction::Download, name.clone(), key.clone()),
         };
         TransferRow {
@@ -161,14 +162,24 @@ impl FileJob {
             }
         };
         match self {
-            Self::Upload(path) => {
-                let name = path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .context("The file name must be valid UTF-8.")?;
-                let key = format!("{prefix}{name}");
+            Self::Upload {
+                path,
+                relative,
+                directory,
+            } => {
+                let key = format!("{prefix}{relative}");
                 if key.len() > 1024 {
                     bail!("The object key exceeds 1,024 bytes.");
+                }
+                if directory {
+                    let (parent, name) = key
+                        .rsplit_once('/')
+                        .map_or(("", key.as_str()), |(parent, name)| {
+                            (&key[..parent.len() + 1], name)
+                        });
+                    return storage::ObjectEdit::folder(parent, name)?
+                        .apply(client, bucket)
+                        .map(|()| 0);
                 }
                 client.upload_controlled(bucket, &key, &path, Some(&row.cancel), progress)
             }
@@ -357,7 +368,11 @@ mod tests {
         let mut queue = TransferQueue::default();
         for index in 0..4 {
             for job in [
-                FileJob::Upload(PathBuf::from(format!("upload-{index}"))),
+                FileJob::Upload {
+                    path: PathBuf::from(format!("upload-{index}")),
+                    relative: format!("upload-{index}"),
+                    directory: false,
+                },
                 FileJob::Download {
                     name: format!("download-{index}"),
                     key: format!("download-{index}"),

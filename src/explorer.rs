@@ -27,6 +27,7 @@ actions!(
         Reload,
         Up,
         Open,
+        QuickPreview,
         Previous,
         Next,
         SelectAll,
@@ -45,6 +46,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("secondary-u", Upload, Some("Explorer")),
         KeyBinding::new("secondary-shift-s", ToggleSidebar, Some("Explorer")),
         KeyBinding::new("enter", Open, Some("Explorer")),
+        KeyBinding::new("space", QuickPreview, Some("Explorer && !Input")),
         KeyBinding::new("up", Previous, Some("Explorer")),
         KeyBinding::new("down", Next, Some("Explorer")),
         KeyBinding::new("secondary-a", SelectAll, Some("Explorer")),
@@ -70,6 +72,7 @@ struct Form {
     path_style: bool,
     confirm_remove: bool,
     saving: bool,
+    tested: bool,
     error: Option<String>,
 }
 
@@ -130,6 +133,7 @@ impl Form {
             path_style: connection.is_some_and(|c| c.path_style),
             confirm_remove: false,
             saving: false,
+            tested: false,
             error: None,
         }
     }
@@ -167,6 +171,7 @@ pub struct Explorer {
     history: Vec<Location>,
     entries: Vec<Entry>,
     next: Option<String>,
+    listed_cursors: HashSet<String>,
     request: u64,
     loading: bool,
     error: Option<String>,
@@ -182,6 +187,7 @@ pub struct Explorer {
     sort: Sort,
     ascending: bool,
     scroll: ScrollHandle,
+    list_scroll: UniformListScrollHandle,
     breadcrumb_scroll: ScrollHandle,
     transfer: Option<Transfer>,
     file_transfers: TransferQueue,
@@ -197,6 +203,8 @@ impl Explorer {
             if matches!(event, InputEvent::Change) {
                 this.checked_files.clear();
                 this.scroll.set_offset(Point::default());
+                this.list_scroll
+                    .scroll_to_item_strict(0, ScrollStrategy::Top);
                 cx.notify();
             }
         });
@@ -220,6 +228,7 @@ impl Explorer {
             history: Vec::new(),
             entries: Vec::new(),
             next: None,
+            listed_cursors: HashSet::new(),
             request: 0,
             loading: false,
             error: None,
@@ -235,6 +244,7 @@ impl Explorer {
             sort: Sort::Name,
             ascending: true,
             scroll: ScrollHandle::new(),
+            list_scroll: UniformListScrollHandle::new(),
             breadcrumb_scroll: ScrollHandle::new(),
             transfer: None,
             file_transfers: TransferQueue::default(),
@@ -278,6 +288,8 @@ impl Explorer {
             .update(cx, |search, cx| search.set_value("", window, cx));
         self.focus.focus(window);
         self.scroll.set_offset(Point::default());
+        self.list_scroll
+            .scroll_to_item_strict(0, ScrollStrategy::Top);
         self.breadcrumb_scroll.set_offset(Point::default());
         if self.location.bucket.is_some() {
             let prefix = &self.location.prefix;
@@ -318,6 +330,7 @@ impl Explorer {
             self.checked_files.clear();
             self.entries.clear();
             self.next = None;
+            self.listed_cursors.clear();
         }
         let Some(id) = self.active.clone() else {
             self.entries = demo_entries(&self.location.prefix);
@@ -361,8 +374,13 @@ impl Explorer {
                         if let Some(id) = &this.active {
                             this.clients.insert(id.clone(), client);
                         }
-                        this.entries.extend(page.entries);
-                        this.next = page.next;
+                        if page.next.as_ref().is_some_and(|cursor| !this.listed_cursors.insert(cursor.clone())) {
+                            this.error = Some("The endpoint repeated a listing cursor. Refresh the folder to try again.".into());
+                            this.next = None;
+                        } else {
+                            this.entries.extend(page.entries);
+                            this.next = page.next;
+                        }
                     }
                     Err(error) => this.error = Some(error.to_string()),
                 }
@@ -381,6 +399,10 @@ impl Explorer {
     }
 
     fn save_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.submit_connection(false, window, cx);
+    }
+
+    fn submit_connection(&mut self, test_only: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = self.form.as_mut().filter(|form| !form.saving) else {
             return;
         };
@@ -431,6 +453,7 @@ impl Explorer {
         let bucket = (!connection.bucket.is_empty()).then(|| connection.bucket.clone());
         let client = self.clients.get(&active).cloned();
         form.error = None;
+        form.tested = false;
         form.saving = true;
         cx.notify();
         let job = worker(move || -> Result<_> {
@@ -447,6 +470,9 @@ impl Explorer {
                 Arc::new(S3::new(connection.clone(), credentials.clone())?)
             };
             let page = client.list(bucket.as_deref(), "", None)?;
+            if test_only {
+                return Ok((connections, client, page, bucket));
+            }
             // New profiles leave no orphaned keychain item when writing metadata fails.
             if !reuse {
                 storage::save_credentials(connection.credential_id(), &credentials)?;
@@ -468,6 +494,12 @@ impl Explorer {
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("Connection setup stopped.")));
             let _ = entity.update_in(cx, |this, window, cx| {
                 match result {
+                    Ok(_) if test_only => {
+                        if let Some(form) = &mut this.form {
+                            form.saving = false;
+                            form.tested = true;
+                        }
+                    }
                     Ok((connections, client, page, bucket)) => {
                         this.request += 1;
                         this.connections = connections;
@@ -482,6 +514,8 @@ impl Explorer {
                         this.loading = false;
                         this.error = None;
                         this.entries = page.entries;
+                        this.listed_cursors.clear();
+                        this.listed_cursors.extend(page.next.iter().cloned());
                         this.next = page.next;
                         this.reset_view(window, cx);
                     }
@@ -618,8 +652,11 @@ impl Explorer {
         } && let Some(entry) = entries.get(index)
         {
             self.selected = Some((entry.kind, entry.key.clone()));
-            self.scroll
-                .scroll_to_item(if self.grid { 0 } else { index });
+            if self.grid {
+                self.scroll.scroll_to_item(0);
+            } else {
+                self.list_scroll.scroll_to_item(index, ScrollStrategy::Top);
+            }
             cx.notify();
         }
     }
@@ -672,6 +709,10 @@ impl Explorer {
     }
 
     fn upload_prompt(&mut self, cx: &mut Context<Self>) {
+        self.pick_upload(false, cx);
+    }
+
+    fn pick_upload(&mut self, folders: bool, cx: &mut Context<Self>) {
         let Some(target) = self
             .upload_target()
             .filter(|_| !self.deleting() && self.form.is_none())
@@ -679,10 +720,17 @@ impl Explorer {
             return;
         };
         let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
+            files: !folders,
+            directories: folders,
             multiple: true,
-            prompt: Some("Upload files".into()),
+            prompt: Some(
+                if folders {
+                    "Upload folder"
+                } else {
+                    "Upload files"
+                }
+                .into(),
+            ),
         });
         cx.spawn(async move |entity, cx| {
             let result = picker.await;
@@ -704,7 +752,70 @@ impl Explorer {
         target: (Arc<S3>, String, String),
         cx: &mut Context<Self>,
     ) {
-        self.start_file_transfers(paths.into_iter().map(FileJob::Upload).collect(), target, cx);
+        let scan = worker(move || -> Result<Vec<FileJob>> {
+            let mut pending = Vec::new();
+            for path in paths {
+                let name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .context("The file or folder name must be valid UTF-8.")?
+                    .to_owned();
+                pending.push((path, name));
+            }
+            let mut jobs = Vec::new();
+            while let Some((path, relative)) = pending.pop() {
+                let kind = std::fs::symlink_metadata(&path)?.file_type();
+                if kind.is_file() {
+                    jobs.push(FileJob::Upload {
+                        path,
+                        relative,
+                        directory: false,
+                    });
+                } else if kind.is_dir() {
+                    let mut children = std::fs::read_dir(&path)?.peekable();
+                    if children.peek().is_none() {
+                        jobs.push(FileJob::Upload {
+                            path,
+                            relative,
+                            directory: true,
+                        });
+                        continue;
+                    }
+                    for child in children {
+                        let child = child?;
+                        let name = child.file_name();
+                        let name = name
+                            .to_str()
+                            .context("The file or folder name must be valid UTF-8.")?;
+                        pending.push((child.path(), format!("{relative}/{name}")));
+                    }
+                } else {
+                    anyhow::bail!("Cannot upload the link or special file {}.", path.display());
+                }
+            }
+            let mut keys = HashSet::new();
+            anyhow::ensure!(
+                jobs.iter().all(|job| match job {
+                    FileJob::Upload { relative, .. } => keys.insert(relative.clone()),
+                    _ => unreachable!(),
+                }),
+                "Two selected items have the same upload path."
+            );
+            Ok(jobs)
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = scan
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("Folder scan stopped.")));
+            let _ = entity.update(cx, |this, cx| match result {
+                Ok(jobs) => this.start_file_transfers(jobs, target, cx),
+                Err(error) => {
+                    this.report("Could not prepare uploads", error.to_string(), true);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn copy_path(&mut self, path: String, cx: &mut Context<Self>) {

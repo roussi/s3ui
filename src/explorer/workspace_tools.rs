@@ -115,6 +115,74 @@ impl Explorer {
         );
     }
 
+    pub(super) fn share_download_link(
+        &self,
+        entry: Entry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((client, bucket, _)) = self.upload_target() else {
+            return;
+        };
+        let entity = cx.weak_entity();
+        text_dialog(
+            "Temporary download link",
+            ("Link duration in minutes (1–1,440)", "60"),
+            "60".into(),
+            "Copy link",
+            window,
+            cx,
+            move |value, _, cx| {
+                let minutes = value
+                    .trim()
+                    .parse::<u64>()
+                    .context("Enter a duration in minutes.")?;
+                anyhow::ensure!(
+                    (1..=1440).contains(&minutes),
+                    "Choose a duration between 1 minute and 24 hours."
+                );
+                let (client, bucket, key) = (client.clone(), bucket.clone(), entry.key.clone());
+                let job = worker(move || client.presign_download(&bucket, &key, minutes * 60));
+                let entity = entity.clone();
+                cx.spawn(async move |cx| {
+                    let result = job
+                        .await
+                        .context("The storage request stopped.")
+                        .and_then(|result| result);
+                    let _ = entity.update(cx, |this, cx| {
+                        match result {
+                            Ok((url, expires)) => {
+                                cx.write_to_clipboard(ClipboardItem::new_string(url));
+                                if this.deleting() {
+                                    return;
+                                }
+                                this.report(
+                                    "Download link copied",
+                                    format!(
+                                        "Expires {}",
+                                        expires
+                                            .with_timezone(&chrono::Local)
+                                            .format("%b %d at %H:%M")
+                                    ),
+                                    false,
+                                );
+                            }
+                            Err(error) if !this.deleting() => this.report(
+                                "Could not create download link",
+                                error.to_string(),
+                                true,
+                            ),
+                            Err(_) => return,
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+                Ok(())
+            },
+        );
+    }
+
     pub(super) fn relocate_dialog(
         &mut self,
         entries: Vec<Entry>,

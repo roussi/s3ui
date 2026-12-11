@@ -101,6 +101,75 @@ pub struct VersionPage {
 }
 
 impl S3 {
+    /// Lists all objects in a folder and checks that their keys can become local paths.
+    pub fn folder_download(
+        &self,
+        bucket: &str,
+        prefix: &str,
+        cancellation: Option<&Cancellation>,
+    ) -> Result<Vec<(Entry, String)>> {
+        let folder = prefix.strip_suffix('/').context("Choose an S3 folder.")?;
+        let root = folder.rsplit('/').next().unwrap_or_default();
+        validate_download_segment(root)?;
+
+        let mut files = Vec::new();
+        let mut paths = std::collections::BTreeMap::new();
+        let mut cursors = std::collections::HashSet::new();
+        let mut cursor = None;
+        loop {
+            ensure!(
+                !cancellation.is_some_and(Cancellation::requested),
+                "Download canceled."
+            );
+            let page = self.list_bucket(bucket, prefix, cursor.as_deref(), false)?;
+            for entry in page.entries {
+                let relative = entry
+                    .key
+                    .strip_prefix(prefix)
+                    .context("The endpoint returned an object outside the requested folder.")?;
+                let directory = entry.size == 0 && entry.key.ends_with('/');
+                if relative.is_empty() && directory {
+                    continue;
+                }
+                let relative = if directory {
+                    relative.strip_suffix('/').unwrap_or(relative)
+                } else {
+                    relative
+                };
+                let mut path = root.to_owned();
+                let mut components = relative.split('/').peekable();
+                while let Some(segment) = components.next() {
+                    validate_download_segment(segment)?;
+                    path.push('/');
+                    path.push_str(segment);
+                    let is_directory = components.peek().is_some() || directory;
+                    match paths.entry(path.to_lowercase()) {
+                        std::collections::btree_map::Entry::Vacant(slot) => {
+                            slot.insert((path.clone(), is_directory));
+                        }
+                        std::collections::btree_map::Entry::Occupied(slot) => {
+                            ensure!(
+                                is_directory && slot.get() == &(path.clone(), true),
+                                "Two S3 keys would use the same local path: {path}."
+                            );
+                        }
+                    }
+                }
+                if directory {
+                    path.push('/');
+                }
+                files.push((entry, path));
+            }
+            cursor = page.next;
+            let Some(token) = &cursor else { break };
+            ensure!(
+                cursors.insert(token.clone()),
+                "The endpoint repeated a folder listing cursor."
+            );
+        }
+        Ok(files)
+    }
+
     pub(super) fn download_stream(
         &self,
         bucket: &str,
@@ -336,6 +405,28 @@ impl S3 {
         };
         Ok(VersionPage { items, next })
     }
+}
+
+fn validate_download_segment(segment: &str) -> Result<()> {
+    let device = segment
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    ensure!(
+        !segment.is_empty()
+            && !segment.ends_with(['.', ' '])
+            && !segment
+                .chars()
+                .any(|c| c.is_control()
+                    || matches!(c, '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+            && !matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            && !(device.len() == 4
+                && (device.starts_with("COM") || device.starts_with("LPT"))
+                && matches!(device.as_bytes()[3], b'1'..=b'9')),
+        "The S3 path segment {segment:?} cannot be saved as a local name."
+    );
+    Ok(())
 }
 
 #[cfg(test)]

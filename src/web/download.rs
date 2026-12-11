@@ -165,7 +165,9 @@ fn ticket(uri: &Uri) -> Result<Uuid, ApiError> {
 struct Selection {
     id: String,
     bucket: String,
+    #[serde(default)]
     keys: Vec<String>,
+    folder: Option<String>,
 }
 
 pub async fn prepare<B>(app: Arc<App>, body: B) -> ApiResult
@@ -174,12 +176,17 @@ where
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
     let selection: Selection = json_body(body).await?;
-    if selection.keys.is_empty()
-        || selection
-            .keys
-            .iter()
-            .any(|key| key.is_empty() || key.len() > 1024)
-    {
+    let valid = match selection.folder.as_deref() {
+        Some(folder) => selection.keys.is_empty() && folder.ends_with('/') && folder.len() <= 1024,
+        None => {
+            !selection.keys.is_empty()
+                && selection
+                    .keys
+                    .iter()
+                    .all(|key| !key.is_empty() && key.len() <= 1024)
+        }
+    };
+    if !valid {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
             "Choose valid S3 object keys to download.",
@@ -216,7 +223,7 @@ pub async fn start(app: Arc<App>, uri: &Uri) -> ApiResult {
 }
 
 async fn stream(app: Arc<App>, selection: Selection, job: Arc<Download>) -> ApiResult {
-    if selection.keys.len() == 1 {
+    if selection.folder.is_none() && selection.keys.len() == 1 {
         let query = ObjectQuery {
             id: selection.id,
             bucket: Some(selection.bucket),
@@ -237,7 +244,14 @@ fn archive(app: Arc<App>, selection: Selection, job: Arc<Download>) -> ApiResult
         )
     })?;
     let (sender, receiver) = mpsc::channel::<TransferChunk>(4);
-    let name = format!("{}-selection.zip", selection.bucket);
+    let name = if let Some(prefix) = &selection.folder {
+        format!(
+            "{}.zip",
+            archive_name(prefix.trim_end_matches('/'), &mut HashSet::new())
+        )
+    } else {
+        format!("{}-selection.zip", selection.bucket)
+    };
     let disposition = format!(
         "attachment; filename*=UTF-8''{}",
         utf8_percent_encode(&name, NON_ALPHANUMERIC)
@@ -275,11 +289,45 @@ async fn write_archive(
     job: &Download,
 ) -> Result<()> {
     let mut zip = ZipFileWriter::new(ArchiveOutput(sender));
-    let mut names = HashSet::new();
+    let objects = if let Some(folder) = &selection.folder {
+        let objects =
+            profile
+                .client
+                .folder_download(&selection.bucket, folder, Some(&job.cancellation))?;
+        let root = folder
+            .strip_suffix('/')
+            .unwrap_or(folder)
+            .rsplit('/')
+            .next()
+            .unwrap_or_default();
+        zip.write_entry_whole(
+            ZipEntryBuilder::new(format!("{root}/").into(), Compression::Stored),
+            &[],
+        )
+        .await?;
+        objects
+            .into_iter()
+            .map(|(entry, path)| (entry.key, path))
+            .collect()
+    } else {
+        let mut names = HashSet::new();
+        selection
+            .keys
+            .into_iter()
+            .map(|key| {
+                let name = archive_name(&key, &mut names);
+                (key, name)
+            })
+            .collect::<Vec<_>>()
+    };
     let mut buffer = vec![0; CHUNK];
-    for key in selection.keys {
+    for (key, name) in objects {
         anyhow::ensure!(!job.cancellation.requested(), "Download canceled.");
-        let name = archive_name(&key, &mut names);
+        if name.ends_with('/') {
+            zip.write_entry_whole(ZipEntryBuilder::new(name.into(), Compression::Stored), &[])
+                .await?;
+            continue;
+        }
         let object = profile
             .client
             .stream_object(&selection.bucket, &key, None)

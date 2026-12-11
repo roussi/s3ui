@@ -549,15 +549,73 @@ impl S3 {
         Ok(length)
     }
 
-    fn request(
+    pub fn presign_download(
         &self,
-        method: &str,
-        bucket: Option<&str>,
+        bucket: &str,
         key: &str,
-        query: &[(&str, &str)],
-        extra_headers: &[(&str, &str)],
-        payload: Option<SignedBody<'_>>,
-    ) -> Result<Response<Body>> {
+        seconds: u64,
+    ) -> Result<(String, DateTime<Utc>)> {
+        ensure!(
+            (60..=86_400).contains(&seconds),
+            "Choose a duration between 1 minute and 24 hours."
+        );
+        ensure!(
+            !key.is_empty()
+                && key.len() <= 1024
+                && !key.split('/').any(|part| matches!(part, "." | "..")),
+            "Choose a valid S3 object to share."
+        );
+        // A HEAD request also discovers the AWS region for buckets opened directly.
+        if self.connection.endpoint.is_empty()
+            && !self.bucket_regions.lock().unwrap().contains_key(bucket)
+        {
+            match self.request("HEAD", Some(bucket), key, &[], &[], None) {
+                Err(error) if error.is::<BucketRegion>() => {
+                    let region = error.downcast::<BucketRegion>()?;
+                    self.bucket_regions
+                        .lock()
+                        .unwrap()
+                        .insert(bucket.to_owned(), region.0);
+                    self.request("HEAD", Some(bucket), key, &[], &[], None)?;
+                }
+                result => {
+                    result?;
+                }
+            }
+        }
+        let (region, host, path) = self.request_target(Some(bucket), key)?;
+        let now = Utc::now();
+        let date = now.format("%Y%m%d").to_string();
+        let timestamp = now.format("%Y%m%dT%H%M%SZ").to_string();
+        let scope = format!("{date}/{region}/s3/aws4_request");
+        let credential = format!("{}/{scope}", self.connection.access_key);
+        let duration = seconds.to_string();
+        let mut parameters = vec![
+            ("X-Amz-Algorithm", "AWS4-HMAC-SHA256"),
+            ("X-Amz-Credential", credential.as_str()),
+            ("X-Amz-Date", timestamp.as_str()),
+            ("X-Amz-Expires", duration.as_str()),
+            ("X-Amz-SignedHeaders", "host"),
+            ("response-content-disposition", "attachment"),
+        ];
+        if !self.credentials.token.is_empty() {
+            parameters.push(("X-Amz-Security-Token", &self.credentials.token));
+        }
+        let query = canonical_query(&parameters);
+        let request = format!("GET\n{path}\n{query}\nhost:{host}\n\nhost\nUNSIGNED-PAYLOAD");
+        let to_sign = format!(
+            "AWS4-HMAC-SHA256\n{timestamp}\n{scope}\n{:x}",
+            Sha256::digest(request)
+        );
+        let signed = signature(&self.credentials.secret, &date, &region, &to_sign);
+        let url = format!(
+            "{}://{host}{path}?{query}&X-Amz-Signature={signed}",
+            self.endpoint.scheme()
+        );
+        Ok((url, now + chrono::TimeDelta::seconds(seconds as i64)))
+    }
+
+    fn request_target(&self, bucket: Option<&str>, key: &str) -> Result<(String, String, String)> {
         let region = bucket
             .and_then(|bucket| self.bucket_regions.lock().unwrap().get(bucket).cloned())
             .unwrap_or_else(|| self.connection.region.clone());
@@ -591,16 +649,20 @@ impl S3 {
             }
             None => "/".to_owned(),
         };
-        let mut pairs: Vec<_> = query
-            .iter()
-            .map(|(k, v)| (encode(k, false), encode(v, false)))
-            .collect();
-        pairs.sort();
-        let canonical_query = pairs
-            .into_iter()
-            .map(|(k, v)| format!("{k}={v}"))
-            .collect::<Vec<_>>()
-            .join("&");
+        Ok((region, host, path))
+    }
+
+    fn request(
+        &self,
+        method: &str,
+        bucket: Option<&str>,
+        key: &str,
+        query: &[(&str, &str)],
+        extra_headers: &[(&str, &str)],
+        payload: Option<SignedBody<'_>>,
+    ) -> Result<Response<Body>> {
+        let (region, host, path) = self.request_target(bucket, key)?;
+        let canonical_query = canonical_query(query);
         let mut uri = format!("{}://{host}{path}", self.endpoint.scheme());
         if !canonical_query.is_empty() {
             uri.push('?');
@@ -805,6 +867,19 @@ impl std::fmt::Display for BucketRegion {
 impl std::error::Error for BucketRegion {}
 
 const EMPTY_HASH: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+fn canonical_query(query: &[(&str, &str)]) -> String {
+    let mut pairs: Vec<_> = query
+        .iter()
+        .map(|(k, v)| (encode(k, false), encode(v, false)))
+        .collect();
+    pairs.sort();
+    pairs
+        .into_iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("&")
+}
 
 fn signature(secret: &str, date: &str, region: &str, string_to_sign: &str) -> String {
     let secret = format!("AWS4{secret}");

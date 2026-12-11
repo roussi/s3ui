@@ -63,9 +63,15 @@ Connection settings are stored under `~/Library/Application Support/S3UI` on mac
 - **Metadata and versions** shows object headers, tags, and version history when the endpoint and credentials allow it. Older versions can be downloaded directly. Delete markers appear in the history.
 - **Transfers** supports cancellation and retry, with speed and estimated time remaining while bytes are moving. Single-object downloads can automatically resume a dropped stream when the endpoint returns a matching ETag and byte range. On the web this applies when S3UI writes through the save dialog API. Browser-managed downloads follow the browser’s behavior. ZIP downloads and uploads restart when retried.
 
+- **Upload folder** preserves the relative paths of the files you select or drop. The native app and browsers with folder drag-and-drop support also upload empty folders. Browser file pickers only supply files.
+- **Download folder** is available in Details. The native app creates the folder at the chosen destination and queues its files in Transfers. The web app downloads a ZIP with the folder structure intact. Keys that cannot be represented safely as local paths are reported as errors.
+- **Test connection** checks bucket listing or access to the configured bucket without saving the draft connection.
+- In list view, S3UI renders the rows around the viewport and loads more objects near the bottom. **Load more** remains available with a filter active.
+- **Copy temporary link** in Details creates a signed S3 download URL. Recipients need network access to the S3 endpoint. Temporary S3 credentials can expire before the selected link duration.
+
 ## File previews in the native app
 
-Double-click a file, press **Enter** on its row, or choose **Preview file** in Details.
+Double-click a file, press **Enter** or **Space** on its row, or choose **Preview file** in Details. With the preview focused, use **←** and **→** to switch between files in the loaded listing.
 
 | File type | Native preview and search | Platform |
 | --- | --- | --- |

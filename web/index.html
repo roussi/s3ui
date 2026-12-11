@@ -60,7 +60,9 @@
               <button id="delete" class="button danger quiet" hidden><span data-icon="trash"></span>Delete</button>
               <button id="download" class="button outline" type="button" hidden><span data-icon="arrow-down-to-line"></span>Download</button>
               <button id="new-folder" class="button secondary" type="button" hidden><span data-icon="folder-plus"></span>New folder</button>
+              <button id="upload-folder" class="button outline" type="button" hidden><span data-icon="upload-folder"></span>Upload folder</button>
               <button id="upload" class="button primary" type="button" hidden disabled><span data-icon="arrow-up-from-line"></span>Upload files</button>
+              <input id="upload-folder-input" type="file" webkitdirectory multiple hidden>
               <input id="upload-input" type="file" multiple hidden>
             </div>
           </div>
@@ -83,6 +85,7 @@
     <form id="connection-form">
       <header class="dialog-header"><h2 id="connection-title">Add connection</h2><button type="button" class="icon-button" data-close aria-label="Close connection"><span data-icon="x"></span></button></header>
       <div class="form-content">
+        <p id="connection-status" class="muted" role="status" hidden></p>
         <p id="connection-error" class="error" role="alert" hidden></p>
         <label>Name<input name="name" required maxlength="100" placeholder="My storage"></label>
         <label>Endpoint <span class="optional">Optional for AWS</span><input name="endpoint" placeholder="https://s3.example.com" aria-describedby="endpoint-help"><span id="endpoint-help" class="endpoint-help muted">In Docker, use <code>host.docker.internal</code> for a service running on your machine.</span></label>
@@ -95,7 +98,7 @@
         <label>Session token <span class="optional">Optional</span><input name="token" type="password" autocomplete="new-password"></label>
         <label class="check-label"><input name="path_style" type="checkbox">Use path-style URLs</label>
       </div>
-      <footer class="dialog-footer"><button id="remove-connection" type="button" class="button danger quiet" hidden>Remove connection</button><button type="button" class="button secondary" data-close>Cancel</button><button id="save-connection" class="button primary" type="submit">Save connection</button></footer>
+      <footer class="dialog-footer"><button id="remove-connection" type="button" class="button danger quiet" hidden>Remove connection</button><button type="button" class="button secondary" data-close>Cancel</button><button id="test-connection" type="button" class="button outline">Test connection</button><button id="save-connection" class="button primary" type="submit">Save connection</button></footer>
     </form>
   </dialog>
 

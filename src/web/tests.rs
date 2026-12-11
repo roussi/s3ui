@@ -27,6 +27,26 @@ fn fixture() {
     mock("web-test-bucket/?delimiter=", 200,
         br#"<ListBucketResult><EncodingType>url</EncodingType><IsTruncated>false</IsTruncated><Contents><Key>data.csv</Key><Size>25</Size><LastModified>2026-01-02T03:04:05Z</LastModified></Contents></ListBucketResult>"#,
         |req| assert_eq!(req.method(), "GET"));
+    mock(
+        "web-test-bucket/?encoding-type=url&list-type=2&max-keys=250&prefix=deep%2F",
+        200,
+        br#"<ListBucketResult><EncodingType>url</EncodingType><IsTruncated>true</IsTruncated><NextContinuationToken>folder-page-two</NextContinuationToken><Contents><Key>deep%2Fsub%2Fnotes.txt</Key><Size>6</Size><LastModified>2026-01-02T03:04:05Z</LastModified></Contents></ListBucketResult>"#,
+        |_| {},
+    );
+    mock(
+        "web-test-bucket/?continuation-token=folder-page-two",
+        200,
+        br#"<ListBucketResult><EncodingType>url</EncodingType><IsTruncated>false</IsTruncated><Contents><Key>deep%2Fempty%2F</Key><Size>0</Size><LastModified>2026-01-02T03:04:05Z</LastModified></Contents></ListBucketResult>"#,
+        |_| {},
+    );
+    mock(
+        "/web-test-bucket/deep/sub/notes.txt",
+        200,
+        b"Notes\n",
+        |req| {
+            assert_eq!(req.method(), "GET");
+        },
+    );
     mock("web-test-bucket/?encoding-type=url&list-type=2", 200,
         br#"<ListBucketResult><EncodingType>url</EncodingType><IsTruncated>true</IsTruncated><NextContinuationToken>page-two</NextContinuationToken><Contents><Key>deep%2Fdata.csv</Key><Size>19</Size><LastModified>2026-01-02T03:04:05Z</LastModified></Contents><Contents><Key>skip.txt</Key><Size>5</Size><LastModified>2026-01-02T03:04:05Z</LastModified></Contents></ListBucketResult>"#,
         |req| assert!(!req.uri().query().unwrap().contains("delimiter")));
@@ -119,6 +139,10 @@ fn web_workflow_persists_connections_and_transfers_objects() -> Result<()> {
             "name": "Web fixture", "endpoint": "http://127.0.0.1", "region": "us-east-1",
             "bucket": "web-test-bucket", "access_key": "test-key", "secret": "synthetic-secret", "path_style": true
         });
+        let tested = payload(send(&app, Method::POST, "/api/connections/test", create.to_string()).await).await;
+        assert_eq!(tested["message"], "Connection test passed.");
+        assert_eq!(payload(send(&app, Method::GET, "/api/connections", "").await).await, json!([]));
+        assert!(!directory.path().join("connections.json").exists());
         let saved = payload(send(&app, Method::POST, "/api/connections", create.to_string()).await).await;
         assert!(saved.get("secret").is_none());
         let id = saved["id"].as_str().unwrap();
@@ -168,6 +192,28 @@ fn web_workflow_persists_connections_and_transfers_objects() -> Result<()> {
         assert_eq!(progress["bytes"], files.iter().map(|(_, contents)| contents.len()).sum::<usize>());
         let reused = send(&reloaded, Method::GET, &format!("/api/download-selection?ticket={ticket}"), "").await;
         assert_eq!(reused.status(), StatusCode::CONFLICT);
+
+        let folder = json!({"id": id, "bucket": "web-test-bucket", "folder": "deep/"});
+        let prepared = payload(send(&reloaded, Method::POST, "/api/download-selection", folder.to_string()).await).await;
+        let ticket = prepared["ticket"].as_str().unwrap();
+        let reply = send(&reloaded, Method::GET, &format!("/api/download-selection?ticket={ticket}"), "").await;
+        assert_eq!(reply.status(), StatusCode::OK);
+        let archive = async_zip::base::read::mem::ZipFileReader::new(reply.into_body().collect().await?.to_bytes().to_vec()).await?;
+        let names = archive.file().entries().iter().map(|entry| entry.filename().as_str()).collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(names, ["deep/", "deep/sub/notes.txt", "deep/empty/"]);
+        let mut reader = archive.reader_with_entry(1).await?;
+        let mut data = Vec::new();
+        reader.read_to_end_checked(&mut data).await?;
+        assert_eq!(data, b"Notes\n");
+
+        let link = payload(send(&reloaded, Method::POST, &format!("/api/download-link{target}&key=deep%2Fsub%2Fnotes.txt"), "900").await).await;
+        let signed = url::Url::parse(link["url"].as_str().unwrap())?;
+        assert_eq!(signed.path(), "/web-test-bucket/deep/sub/notes.txt");
+        let params = signed.query_pairs().collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(params["X-Amz-Expires"], "900");
+        assert_eq!(params["X-Amz-Signature"].len(), 64);
+        assert!(link["expires"].as_str().is_some());
+        assert!(!signed.as_str().contains("synthetic-secret"));
 
         let upload = payload(send(&reloaded, Method::PUT, &format!("/api/upload{target}&key=new+file.txt"), "hello, S3!").await).await;
         assert_eq!(upload["size"], 10);

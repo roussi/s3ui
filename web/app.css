@@ -70,10 +70,9 @@ svg.icon { width:17px; height:17px; fill:none; stroke:currentColor; stroke-width
 .button.primary { background:var(--primary); color:var(--on-primary); font-weight:650 }
 .button.primary:hover:not(:disabled) { background:var(--primary-hover) }
 .button.primary:disabled { opacity:1; background:var(--wash); color:var(--disabled-text); border-color:var(--line) }
-#upload { height:36px }
+#new-folder,#upload-folder,#upload { min-height:32px; height:32px; padding:4px 10px; font-size:12px; font-weight:650 }
 .button.secondary,.icon-button.selected { background:var(--selected); color:var(--blue) }
 .button.secondary:hover { background:var(--pressed) }
-#new-folder { font-weight:650; min-height:36px }
 .button.outline { background:var(--wash); border-color:var(--line); font-weight:600 }
 .button.outline:hover:not(:disabled) { background:var(--selected) }
 .button.danger { color:var(--error) }
@@ -158,6 +157,7 @@ main,.main-body,.listing { min-width:0; min-height:0; display:flex; flex-directi
 .object-table { table-layout:fixed }
 .object-table th,.data-table th { position:sticky; top:0; z-index:1; font-size:12px; font-weight:650; text-align:left; color:var(--muted); background:var(--wash); border-bottom:1px solid var(--line) }
 .object-table th { height:35px; border-top:1px solid var(--line); font-size:11px; font-weight:500 }
+.object-table .table-spacer td { border:0; padding:0 }
 .object-table td { height:43px; padding:0; font-size:12px }
 .object-table td { border-bottom:1px solid var(--row-border); white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .object-table .column-kind { width:103px }
@@ -232,6 +232,7 @@ dialog::backdrop { background:var(--scrim) }
 .dialog-footer { border-top:1px solid var(--line); justify-content:flex-end; background:var(--wash) }
 .connection-dialog { width:500px; max-height:calc(100dvh - 28px) }
 .connection-dialog form { display:flex; flex-direction:column; max-height:calc(100dvh - 30px) }
+.connection-dialog .dialog-footer { flex-wrap:wrap }
 .form-content { display:grid; gap:12px; padding:16px; overflow:auto }
 .form-content label:not(.check-label) { display:block; font-size:12px; font-weight:630 }
 .form-content label input:not([type=checkbox]) { display:block; margin-top:4px; width:100%; background:var(--canvas); border:1px solid var(--line); border-radius:7px; padding:7px 9px; color:var(--text); font-size:13px; font-weight:400 }

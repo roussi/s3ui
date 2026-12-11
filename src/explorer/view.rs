@@ -149,6 +149,14 @@ impl Render for Explorer {
                     this.step(true, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &QuickPreview, window, cx| {
+                if let Some(entry) = this
+                    .selected_entry()
+                    .filter(|entry| entry.kind == Kind::Object)
+                {
+                    this.open_preview(entry.clone(), window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &Open, window, cx| {
                 if this.focus.is_focused(window)
                     && this.form.is_none()
@@ -727,12 +735,14 @@ impl Explorer {
                                             .child(self.download_button(checked, cx)))
                                         .when(!demo && loc.bucket.is_some(), |d| d
                                             .child(self.new_folder_button(cx))
+                                            .child(self.upload_folder_button(cx))
                                             .child(self.upload_button(cx)))),
                             )
                             .when(!self.grid || loc.bucket.is_some(), |d| d.child(self.table_header(compact_table, visible_file_count, cx)))
                             .child(
-                                div().id("items").flex_1().min_h_0().overflow_y_scroll()
-                                    .track_scroll(&self.scroll)
+                                div().id("items").flex_1().min_h_0().flex().flex_col()
+                                    .when(self.grid, |d| d.overflow_y_scroll().track_scroll(&self.scroll))
+                                    .when(!self.grid, |d| d.overflow_hidden())
                                     .when(self.loading && self.entries.is_empty(), |d| d.child(loading_rows(cx)))
                                     .when_some(self.error.as_deref(), |d, error| {
                                         d.child(div().px_6().py_3().flex().items_center().gap_3().text_color(paint(cx, ERROR))
@@ -757,7 +767,7 @@ impl Explorer {
                                             d.child(div().flex().flex_wrap().gap_3().px_6().py_2()
                                                 .children(entries.iter().map(|e| self.entry(e, true, compact_table, cx))))
                                         } else {
-                                            d.children(entries.iter().map(|e| self.entry(e, false, compact_table, cx)))
+                                            d.child(self.virtual_rows(&entries, compact_table, cx))
                                         }
                                     })
                                     .when(self.next.is_some(), |d| d.child(div().py_3().flex().justify_center()
@@ -776,6 +786,47 @@ impl Explorer {
                     .child(div().flex().items_center().gap_2().child(icon(if demo { "flask-conical" } else { "database" }, 12.))
                         .child(if demo { "Sample bucket" } else { "S3 connection" })),
             )
+    }
+
+    fn virtual_rows(&self, entries: &[&Entry], compact: bool, cx: &Context<Self>) -> UniformList {
+        let entries = entries
+            .iter()
+            .map(|entry| (*entry).clone())
+            .collect::<Vec<_>>();
+        let count = entries.len();
+        uniform_list(
+            "object-rows",
+            count,
+            cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
+                if range.end.saturating_add(5) >= count
+                    && range.len() > 1
+                    && this.next.is_some()
+                    && !this.loading
+                    && this.error.is_none()
+                    && this.search.read(cx).value().trim().is_empty()
+                {
+                    let owner = cx.weak_entity();
+                    let generation = this.request;
+                    window.defer(cx, move |_, cx| {
+                        let _ = owner.update(cx, |this, cx| {
+                            if this.request == generation {
+                                this.fetch(true, cx);
+                            }
+                        });
+                    });
+                }
+                entries
+                    .get(range)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|entry| this.entry(entry, false, compact, cx))
+                    .collect()
+            }),
+        )
+        .track_scroll(self.list_scroll.clone())
+        .w_full()
+        .flex_1()
+        .min_h_0()
     }
 
     fn toolbar(&self, left_inset: Pixels, compact: bool, cx: &Context<Self>) -> Div {
@@ -939,7 +990,8 @@ impl Explorer {
                         view_button("list-view", "list", "List view", !self.grid, cx).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.grid = false;
-                                this.scroll.set_offset(Point::default());
+                                this.list_scroll
+                                    .scroll_to_item_strict(0, ScrollStrategy::Top);
                                 cx.notify();
                             }),
                         ),
@@ -1014,15 +1066,17 @@ impl Explorer {
                 };
                 header
                     .child(
-                        selection_control(
-                            "select-visible-files",
-                            mark,
-                            tip,
-                            visible_files == 0,
-                            cx,
-                        )
-                        .on_click(
-                            cx.listener(|this, _, _, cx| this.select_visible_files(true, cx)),
+                        div().w(px(30.)).flex_shrink_0().child(
+                            selection_control(
+                                "select-visible-files",
+                                mark,
+                                tip,
+                                visible_files == 0,
+                                cx,
+                            )
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.select_visible_files(true, cx)),
+                            ),
                         ),
                     )
                     .when(self.grid, |header| {
@@ -1159,6 +1213,7 @@ impl Explorer {
                 .children(actions)
         } else {
             row.flex()
+                .w_full()
                 .items_center()
                 .h(px(43.))
                 .px_6()
@@ -1262,8 +1317,8 @@ impl Explorer {
             BLUE_PRESSED,
             cx,
         )
-        .h(px(36.))
-        .px_3()
+        .h(px(32.))
+        .px_2p5()
         .when_some(disabled_hint, |button, hint| {
             button
                 .disabled(true)
@@ -1271,18 +1326,48 @@ impl Explorer {
                 .border_color(paint(cx, LINE))
                 .tooltip(hint)
         })
-        .child(button_label(
-            "arrow-up-from-line",
-            "Upload files",
-            if disabled_hint.is_some() {
-                DISABLED_TEXT
-            } else {
-                CANVAS
-            },
-            FontWeight::SEMIBOLD,
-            cx,
-        ))
+        .child(
+            button_label(
+                "arrow-up-from-line",
+                "Upload files",
+                if disabled_hint.is_some() {
+                    DISABLED_TEXT
+                } else {
+                    CANVAS
+                },
+                FontWeight::SEMIBOLD,
+                cx,
+            )
+            .text_size(px(12.)),
+        )
         .on_click(cx.listener(|this, _, _, cx| this.upload_prompt(cx)))
+    }
+
+    fn upload_folder_button(&self, cx: &Context<Self>) -> Button {
+        let disabled = self.deleting() || self.upload_target().is_none();
+        explorer_button(
+            "upload-folder",
+            paint(cx, WASH).into(),
+            TEXT,
+            SIDEBAR_HOVER,
+            SIDEBAR_PRESSED,
+            cx,
+        )
+        .h(px(32.))
+        .px_2p5()
+        .border_color(paint(cx, LINE))
+        .disabled(disabled)
+        .child(
+            button_label(
+                "upload-folder",
+                "Upload folder",
+                if disabled { DISABLED_TEXT } else { TEXT },
+                FontWeight::SEMIBOLD,
+                cx,
+            )
+            .text_size(px(12.)),
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.pick_upload(true, cx)))
     }
 
     fn new_folder_button(&self, cx: &Context<Self>) -> Button {
@@ -1295,16 +1380,19 @@ impl Explorer {
             0xcddfff,
             cx,
         )
-        .h(px(36.))
-        .px_3()
+        .h(px(32.))
+        .px_2p5()
         .disabled(disabled)
-        .child(button_label(
-            "folder-plus",
-            "New folder",
-            if disabled { DISABLED_TEXT } else { BLUE },
-            FontWeight::SEMIBOLD,
-            cx,
-        ))
+        .child(
+            button_label(
+                "folder-plus",
+                "New folder",
+                if disabled { DISABLED_TEXT } else { BLUE },
+                FontWeight::SEMIBOLD,
+                cx,
+            )
+            .text_size(px(12.)),
+        )
         .on_click(cx.listener(|this, _, window, cx| this.edit_object(None, window, cx)))
     }
 
@@ -1513,6 +1601,35 @@ impl Explorer {
                             )
                         },
                     )
+                    .when(self.active.is_some() && entry.kind == Kind::Prefix, |d| {
+                        let folder = entry.clone();
+                        d.child(
+                            Button::new("download-folder")
+                                .small()
+                                .outline()
+                                .w_full()
+                                .mb_2()
+                                .label("Download folder")
+                                .disabled(self.deleting())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.download_folder(folder.clone(), cx)
+                                })),
+                        )
+                    })
+                    .when(self.active.is_some() && entry.kind == Kind::Object, |d| {
+                        let item = entry.clone();
+                        d.child(
+                            Button::new("share-download-link")
+                                .small()
+                                .outline()
+                                .w_full()
+                                .mb_2()
+                                .label("Copy temporary link")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.share_download_link(item.clone(), window, cx)
+                                })),
+                        )
+                    })
                     .when(self.active.is_some() && entry.kind == Kind::Object, |d| {
                         let item = entry.clone();
                         d.child(
@@ -1759,6 +1876,14 @@ impl Explorer {
                                 cx.notify();
                             })),
                     )
+                    .when(form.tested, |d| {
+                        d.child(
+                            div()
+                                .mt_3()
+                                .text_color(paint(cx, 0x177454))
+                                .child("Connection test passed."),
+                        )
+                    })
                     .when_some(form.error.as_ref(), |d, error| {
                         d.child(
                             div()
@@ -1817,6 +1942,16 @@ impl Explorer {
                                 )
                             })
                             .child(div().flex_1())
+                            .child(
+                                Button::new("test-connection")
+                                    .outline()
+                                    .small()
+                                    .label("Test connection")
+                                    .disabled(form.saving)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.submit_connection(true, window, cx)
+                                    })),
+                            )
                             .child(
                                 explorer_button(
                                     "cancel",

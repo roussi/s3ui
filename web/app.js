@@ -1,7 +1,7 @@
 const $ = id => document.getElementById(id);
 const model = {
   profiles: [], profile: null, bucket: '', prefix: '', history: [],
-  entries: [], cursor: null, selected: null, checked: new Set(), filtering: '',
+  entries: [], cursor: null, listedCursors: new Set(), selected: null, checked: new Set(), filtering: '',
   sort: 'name', ascending: true, grid: false, details: innerWidth > 730, loading: false,
   generation: 0, error: '', transfers: [], transferOpen: true,
 };
@@ -178,6 +178,52 @@ $('pin-folder').onclick = () => {
   else folderPins.push({id: model.profile.id, bucket: model.bucket, prefix: model.prefix});
   storePins();
 };
+
+function shareDownloadLink(entry) {
+  const location = target(entry.key);
+  const form = element('form', 'workspace-form');
+  const duration = element('select');
+  for (const [seconds, label] of [[900, '15 minutes'], [3600, '1 hour'], [86400, '24 hours']]) {
+    const option = element('option', '', label);
+    option.value = seconds;
+    duration.append(option);
+  }
+  duration.value = '3600';
+  const status = dialogStatus();
+  const link = element('input');
+  link.readOnly = true;
+  const urlField = dialogField('Download URL', link);
+  urlField.hidden = true;
+  const copy = button('Copy link', 'button secondary', async () => {
+    try {
+      await navigator.clipboard.writeText(link.value);
+      notify('Download link copied.');
+    } catch { link.select(); }
+  }, 'copy');
+  copy.hidden = true;
+  const generate = formAction('Create link');
+  duration.onchange = () => { urlField.hidden = true; copy.hidden = true; status.textContent = ''; };
+  form.append(dialogField('Link duration', duration), status, generate, urlField, copy);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    generate.disabled = true;
+    duration.disabled = true;
+    urlField.hidden = true;
+    copy.hidden = true;
+    status.textContent = 'Creating link…';
+    try {
+      const result = await api('/api/download-link', location, {
+        method: 'POST', body: JSON.stringify(Number(duration.value)),
+      });
+      link.value = result.url;
+      urlField.hidden = false;
+      copy.hidden = false;
+      status.textContent = 'Expires ' + new Date(result.expires).toLocaleString();
+    } catch (error) { status.textContent = error.message; }
+    finally { generate.disabled = false; duration.disabled = false; }
+  };
+  showWorkspaceDialog('Temporary download link', form);
+}
 
 function folderPath(value) {
   const match = /^s3:\/\/([A-Za-z0-9._-]+)(?:\/(.*))?$/.exec(value.trim());
@@ -449,6 +495,7 @@ function renderLocation() {
   const active = Boolean(model.profile);
   $('heading').hidden = !active;
   $('upload').hidden = !model.bucket;
+  $('upload-folder').hidden = !model.bucket || !('webkitdirectory' in $('upload-folder-input'));
   $('upload').disabled = !model.bucket;
   $('new-folder').hidden = !model.bucket;
   $('new-folder').disabled = model.loading;
@@ -493,14 +540,31 @@ function emptyState(glyph, title, detail, action) {
   return node;
 }
 
+const listing = $('listing-content');
+const listingObserver = new IntersectionObserver(records => {
+  if (records.some(record => record.isIntersecting && record.target.isConnected)
+      && !model.loading && model.cursor && !model.filtering) loadItems(true);
+}, {root: listing, rootMargin: '0px 0px 160px'});
+let tableWindow;
+let listedEntries = [];
+const tableRowHeight = 43;
+const tableOverscan = 12;
+
+listing.addEventListener('scroll', () => renderTableWindow());
+new ResizeObserver(() => renderTableWindow()).observe(listing);
+
 let listingRows = [];
 let selectAll;
 function renderListing() {
-  const content = $('listing-content');
+  const content = listing;
+  const scrollTop = content.scrollTop;
+  listingObserver.disconnect();
+  tableWindow = null;
   content.replaceChildren();
   listingRows = [];
   selectAll = null;
   const entries = visibleEntries();
+  listedEntries = entries;
   if (!model.profile) {
     content.append(emptyState('database', 'Connect to S3', 'Add an AWS S3 or S3-compatible connection to browse and transfer files.',
       button('Add connection', 'button primary', () => openConnection(), 'plus')));
@@ -519,8 +583,11 @@ function renderListing() {
     const more = button(model.loading ? 'Loading…' : 'Load more', 'button secondary load-more', () => loadItems(true));
     more.disabled = model.loading;
     content.append(more);
+    if (!model.loading && !model.filtering) listingObserver.observe(more);
   }
   if (model.error && model.entries.length) content.append(emptyState('circle-alert', 'Couldn’t load more items', model.error, button('Retry', 'button secondary', () => loadItems(Boolean(model.cursor)))));
+  renderTableWindow(scrollTop);
+  content.scrollTop = scrollTop;
   updateSelection();
 }
 
@@ -536,8 +603,8 @@ function selectionBox(label, change) {
 
 function visibleSelection() {
   selectAll = selectionBox('Select all visible files', checked => {
-    for (const {entry, box} of listingRows) {
-      if (box) setChecked(entry.key, checked);
+    for (const entry of listedEntries) {
+      if (entry.kind === 'object') setChecked(entry.key, checked);
     }
   });
   return selectAll;
@@ -553,7 +620,7 @@ function bindEntry(row, entry) {
   row.addEventListener('click', () => { model.selected = entry; updateSelection(); });
   row.addEventListener('dblclick', () => openEntry(entry));
   row.addEventListener('keydown', event => {
-    if (event.key === 'Enter' && event.target === row) {
+    if ((event.key === 'Enter' || (event.key === ' ' && entry.kind === 'object')) && event.target === row) {
       event.preventDefault();
       model.selected = entry;
       updateSelection();
@@ -614,9 +681,26 @@ function renderTable(entries) {
     cell.scope = 'col';
     head.append(cell);
   }
-  const body = table.createTBody();
-  for (const entry of entries) {
+  table.setAttribute('aria-rowcount', String(entries.length + 1));
+  tableWindow = {body: table.createTBody(), entries, start: -1, end: -1};
+  return table;
+}
+
+function renderTableWindow(scrollTop = listing.scrollTop) {
+  if (!tableWindow) return;
+  const {body, entries} = tableWindow;
+  const start = Math.min(entries.length - 1, Math.max(0, Math.floor(scrollTop / tableRowHeight) - tableOverscan));
+  const end = Math.min(entries.length, start + Math.ceil(listing.clientHeight / tableRowHeight) + tableOverscan * 2);
+  if (start === tableWindow.start && end === tableWindow.end) return;
+  tableWindow.start = start;
+  tableWindow.end = end;
+  listingRows = [];
+  body.replaceChildren();
+  addTableSpacer(body, start);
+  for (let index = start; index < end; index++) {
+    const entry = entries[index];
     const row = body.insertRow();
+    row.setAttribute('aria-rowindex', String(index + 2));
     const box = bindEntry(row, entry);
     if (model.bucket) {
       const cell = row.insertCell();
@@ -641,7 +725,18 @@ function renderTable(entries) {
       if (entry.kind === 'object') actions.append(objectActions(entry));
     }
   }
-  return table;
+  addTableSpacer(body, entries.length - end);
+  updateRowHighlights(selectedEntry());
+}
+
+function addTableSpacer(body, rows) {
+  if (!rows) return;
+  const row = body.insertRow();
+  row.className = 'table-spacer';
+  row.setAttribute('aria-hidden', 'true');
+  const cell = row.insertCell();
+  cell.colSpan = model.bucket ? 6 : 4;
+  cell.style.height = rows * tableRowHeight + 'px';
 }
 
 function renderGrid(entries) {
@@ -683,8 +778,7 @@ $('sidebar-toggle').onclick = event => {
 $('list-view').onclick = () => setViewMode(false);
 $('grid-view').onclick = () => setViewMode(true);
 
-function updateSelection() {
-  const selected = selectedEntry();
+function updateRowHighlights(selected) {
   for (const {row, entry, box} of listingRows) {
     const checked = Boolean(box && model.checked.has(entry.key));
     if (box) box.checked = checked;
@@ -692,8 +786,13 @@ function updateSelection() {
     if (model.grid) row.dataset.selected = String(active || checked);
     else row.setAttribute('aria-selected', String(active || checked));
   }
+}
+
+function updateSelection() {
+  const selected = selectedEntry();
+  updateRowHighlights(selected);
   if (selectAll) {
-    const keys = listingRows.filter(({box}) => box).map(({entry}) => entry.key);
+    const keys = listedEntries.filter(entry => entry.kind === 'object').map(entry => entry.key);
     const marked = keys.filter(key => model.checked.has(key)).length;
     selectAll.disabled = !keys.length;
     selectAll.checked = keys.length > 0 && marked === keys.length;
@@ -721,7 +820,7 @@ function updateSelection() {
   } else {
     subtitle.textContent = model.profile ? model.profile.name + ' · ' + model.profile.region : '';
   }
-  const total = listingRows.length;
+  const total = listedEntries.length;
   const countText = total === model.entries.length ? total + (total === 1 ? ' item' : ' items') :
     total + ' of ' + model.entries.length + ' items';
   $('status').textContent = model.loading ? 'Loading…' : model.profile ?
@@ -771,7 +870,15 @@ function renderDetails(entry) {
     const metadata = element('dl', 'detail-metadata');
     detailsPair(metadata, 'Size', bytes(item.size));
     detailsPair(metadata, 'Modified', date(item.modified));
+    data.append(button('Copy temporary link', 'button detail-preview outline', () => shareDownloadLink(item), 'copy'));
     data.append(metadata, button('Metadata and versions', 'button detail-preview outline', () => inspectObject(item)));
+  }
+  if (entry?.kind === 'prefix') {
+    data.append(button('Download folder', 'button detail-preview outline', () => saveDownload({
+      title: name(entry) + '.zip', location: pathOf(entry),
+      selection: {id: model.profile.id, bucket: model.bucket, folder: entry.key},
+      total: 0,
+    }), 'arrow-down-to-line'));
   }
   if (entry && entry.kind !== 'bucket') {
     data.append(button('Copy / move', 'button detail-preview outline', () => relocateEntries([entry]), 'copy'));
@@ -793,9 +900,11 @@ function resetListing() {
   model.checked.clear();
   model.filtering = '';
   $('filter').value = '';
+  listing.scrollTop = 0;
 }
 
 async function loadItems(append = false, preserve = false) {
+  if (append && (model.loading || !model.cursor)) return;
   const ticket = ++model.generation;
   if (!model.profile) {
     model.loading = false;
@@ -806,7 +915,7 @@ async function loadItems(append = false, preserve = false) {
   const cursor = append ? model.cursor : undefined;
   if (append && !cursor) return;
   if (!append && !preserve) resetListing();
-  if (!append) model.cursor = null;
+  if (!append) { model.cursor = null; model.listedCursors.clear(); }
   model.loading = true;
   model.error = '';
   renderLocation();
@@ -814,6 +923,11 @@ async function loadItems(append = false, preserve = false) {
   try {
     const page = await api('/api/list', {...target(model.prefix), cursor});
     if (ticket !== model.generation) return;
+    if (page.next && model.listedCursors.has(page.next)) {
+      model.cursor = null;
+      throw new Error('The endpoint repeated a listing cursor. Refresh the folder to try again.');
+    }
+    if (page.next) model.listedCursors.add(page.next);
     model.entries = append ? model.entries.concat(page.entries) : page.entries;
     model.cursor = page.next;
     const keys = new Set(model.entries.map(entry => entry.key));
@@ -885,6 +999,8 @@ async function openConnection(profile) {
   $('connection-title').textContent = profile ? 'Edit connection' : 'Add connection';
   $('connection-error').hidden = true;
   $('remove-connection').hidden = !profile;
+  $('connection-status').hidden = true;
+  $('test-connection').disabled = Boolean(profile);
   connectionForm.elements.secret.required = !profile;
   connectionForm.elements.secret.placeholder = profile ? 'Leave blank to keep current secret' : '';
   connectionForm.elements.token.placeholder = profile ? 'Leave blank to keep current token' : '';
@@ -897,6 +1013,7 @@ async function openConnection(profile) {
     for (const field of ['name', 'endpoint', 'region', 'bucket', 'access_key']) connectionForm.elements[field].value = value[field];
     connectionForm.elements.path_style.checked = value.path_style;
     $('save-connection').disabled = false;
+    $('test-connection').disabled = false;
   } catch (error) {
     formError(error.message);
   }
@@ -907,10 +1024,7 @@ function formError(message) {
   $('connection-error').hidden = false;
 }
 
-connectionForm.onsubmit = async event => {
-  event.preventDefault();
-  $('save-connection').disabled = true;
-  $('connection-error').hidden = true;
+function connectionValues() {
   const values = Object.fromEntries(new FormData(connectionForm));
   values.path_style = connectionForm.elements.path_style.checked;
   if (editing) {
@@ -918,6 +1032,37 @@ connectionForm.onsubmit = async event => {
     if (!values.secret) delete values.secret;
     if (!values.token) delete values.token;
   }
+  return values;
+}
+
+$('test-connection').onclick = async () => {
+  if (!connectionForm.reportValidity()) return;
+  const values = connectionValues();
+  const status = $('connection-status');
+  const controls = [...connectionForm.elements].filter(control => !control.disabled);
+  for (const control of controls) control.disabled = true;
+  $('connection-error').hidden = true;
+  status.hidden = false;
+  status.textContent = 'Testing connection…';
+  try {
+    const result = await api('/api/connections/test', null, {method: 'POST', body: JSON.stringify(values)});
+    status.textContent = result.message;
+  } catch (error) {
+    status.hidden = true;
+    formError(error.message);
+  } finally {
+    for (const control of controls) control.disabled = false;
+  }
+};
+connectionForm.addEventListener('input', () => { $('connection-status').hidden = true; });
+
+connectionForm.onsubmit = async event => {
+  event.preventDefault();
+  const values = connectionValues();
+  $('save-connection').disabled = true;
+  $('test-connection').disabled = true;
+  $('connection-status').hidden = true;
+  $('connection-error').hidden = true;
   try {
     const profile = await api('/api/connections', null, {method: 'POST', body: JSON.stringify(values)});
     const index = model.profiles.findIndex(old => old.id === profile.id);
@@ -927,7 +1072,7 @@ connectionForm.onsubmit = async event => {
     $('connection-dialog').close();
     selectProfile(profile, true);
   } catch (error) { formError(error.message); }
-  finally { $('save-connection').disabled = false; }
+  finally { $('save-connection').disabled = false; $('test-connection').disabled = false; }
 };
 
 $('remove-connection').onclick = async () => {
@@ -996,7 +1141,7 @@ async function saveDownload({title, location, selection, total}) {
       try {
         const response = await fetch(href, {signal: item.controller.signal});
         if (!response.ok) throw new Error((await response.json()).error || 'The download stopped.');
-        if (selection.keys.length === 1) {
+        if (!selection.folder && selection.keys.length === 1) {
           await saveSingleObject(item, response, writable);
         } else {
           await response.body.pipeTo(writable, {signal: item.controller.signal});
@@ -1246,30 +1391,73 @@ $('confirm-delete').onclick = async () => {
 };
 
 $('upload').onclick = () => $('upload-input').click();
-$('upload-input').onchange = event => {
-  if (model.bucket) enqueueUploads([...event.target.files]);
-  event.target.value = '';
-};
+$('upload-folder').onclick = () => $('upload-folder-input').click();
+for (const input of [$('upload-input'), $('upload-folder-input')]) {
+  input.onchange = event => {
+    if (model.bucket) enqueueUploads([...event.target.files].map(file => ({
+      file, relative: file.webkitRelativePath || file.name,
+    })), target(''), model.prefix);
+    event.target.value = '';
+  };
+}
 $('listing-content').ondragover = event => {
   if (model.bucket && event.dataTransfer.types.includes('Files')) {
     event.preventDefault();
     event.dataTransfer.dropEffect = 'copy';
   }
 };
-$('listing-content').ondrop = event => {
+$('listing-content').ondrop = async event => {
   if (!model.bucket) return;
   event.preventDefault();
-  enqueueUploads([...event.dataTransfer.files]);
+  const destination = target('');
+  const prefix = model.prefix;
+  const items = [...event.dataTransfer.items].filter(item => item.kind === 'file');
+  const files = [...event.dataTransfer.files];
+  try {
+    const roots = items.map(item => item.webkitGetAsEntry?.());
+    const dropped = roots.length && roots.every(Boolean)
+      ? (await Promise.all(roots.map(readDroppedEntry))).flat()
+      : files.map(file => ({file, relative: file.name}));
+    if (dropped.length) enqueueUploads(dropped, destination, prefix);
+    else notify('No files found in the dropped folders.');
+  } catch (error) { notify(error.message || 'Could not read the dropped files.'); }
 };
+
+async function readDroppedEntry(entry) {
+  if (entry.isFile) {
+    const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+    return [{file, relative: entry.fullPath.slice(1)}];
+  }
+  if (!entry.isDirectory) return [];
+  const reader = entry.createReader();
+  const files = [];
+  for (;;) {
+    const entries = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+    if (!entries.length) {
+      return files.length ? files : [{file: new File([], entry.name), relative: entry.fullPath.slice(1) + '/'}];
+    }
+    for (const child of entries) files.push(...await readDroppedEntry(child));
+  }
+}
 
 let uploading = 0;
 let transferFrame = 0;
 
-function enqueueUploads(files) {
-  for (const file of files) {
+function enqueueUploads(files, destination, prefix) {
+  const keys = new Set();
+  for (const {file, relative} of files) {
+    const key = prefix + relative;
+    if (keys.has(key)) {
+      notify('Two selected files have the same upload path.');
+      return;
+    }
+    keys.add(key);
+  }
+  for (const {file, relative} of files) {
     const tooLarge = file.size > 5_000_000_000;
-    model.transfers.push({direction: 'upload', title: file.name, file, target: target(model.prefix + file.name),
-      location: 's3://' + model.bucket + '/' + model.prefix + file.name, status: tooLarge ? 'error' : 'queued',
+    const key = prefix + relative;
+    model.transfers.push({direction: 'upload', title: relative, file, target: {...destination, key}, prefix,
+      location: 's3://' + destination.bucket + '/' + key, status: tooLarge ? 'error' : 'queued',
       message: tooLarge ? 'Choose a file up to 5 GB.' : 'Queued', progress: 0});
   }
   model.transferOpen = true;
@@ -1344,7 +1532,7 @@ async function uploadItem(item) {
         item.message = ok ? 'Uploaded · ' + bytes(item.file.size) :
           item.cancelRequested ? 'Canceled' : request.response?.error || 'The upload stopped.';
         if (ok && model.profile?.id === item.target.id && model.bucket === item.target.bucket &&
-          item.target.key === model.prefix + item.title) scheduleRefresh();
+          item.prefix === model.prefix) scheduleRefresh();
         if (ok) item.file = null;
         resolve();
       };
@@ -1456,11 +1644,13 @@ function renderTransfers() {
 }
 
 let previewTicket = 0;
+let previewEntry;
 let preview;
 const previewDialog = $('preview-dialog');
 
 async function openPreview(entry) {
   const ticket = ++previewTicket;
+  previewEntry = entry;
   const query = target(entry.key);
   const download = () => { previewDialog.close(); startDownload([entry]); };
   $('preview-name').textContent = name(entry);
@@ -1512,6 +1702,20 @@ async function openPreview(entry) {
     if (ticket === previewTicket) previewFallback(error.message, download);
   }
 }
+
+previewDialog.addEventListener('keydown', event => {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+      || event.target.matches('input, select, textarea, iframe')
+      || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+  const objects = listedEntries.filter(entry => entry.kind === 'object');
+  const current = objects.findIndex(entry => entry.key === previewEntry?.key);
+  const next = objects[current + (event.key === 'ArrowRight' ? 1 : -1)];
+  if (current < 0 || !next) return;
+  event.preventDefault();
+  model.selected = next;
+  updateSelection();
+  openPreview(next);
+});
 
 function previewFallback(message, download) {
   $('preview-download').hidden = true;
@@ -1675,6 +1879,15 @@ previewDialog.addEventListener('close', () => {
   previewTicket++;
   preview = null;
   $('preview-content').replaceChildren();
+  const index = listedEntries.findIndex(entry => entry.kind === 'object' && entry.key === previewEntry?.key);
+  if (index >= 0) {
+    if (tableWindow && (index < tableWindow.start || index >= tableWindow.end)) {
+      listing.scrollTop = index * tableRowHeight;
+      renderTableWindow();
+    }
+    listingRows.find(({entry}) => entry === listedEntries[index])?.row.focus();
+  }
+  previewEntry = null;
 });
 
 document.addEventListener('keydown', event => {

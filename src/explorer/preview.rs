@@ -17,14 +17,14 @@ use crate::preview::{self, Content, Format, Picture};
 use find::FindState;
 use grid::Grid;
 
-actions!(file_preview, [FindInFile]);
+actions!(file_preview, [FindInFile, PreviousFile, NextFile]);
 
 pub(super) fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new(
-        "secondary-f",
-        FindInFile,
-        Some("FilePreview"),
-    )]);
+    cx.bind_keys([
+        KeyBinding::new("secondary-f", FindInFile, Some("FilePreview")),
+        KeyBinding::new("left", PreviousFile, Some("FilePreview && !Input")),
+        KeyBinding::new("right", NextFile, Some("FilePreview && !Input")),
+    ]);
 }
 
 const ZOOM_LEVELS: [u16; 5] = [75, 100, 125, 150, 200];
@@ -128,33 +128,38 @@ impl Preview {
             _subscription: subscription,
             find: FindState::default(),
         };
-        let Some((client, bucket, _)) = this.target.clone() else {
-            this.state =
+        this.load(window, cx);
+        this
+    }
+
+    fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((client, bucket, _)) = self.target.clone() else {
+            self.state =
                 State::Unavailable("Select an object in a connected bucket to preview it.".into());
-            return this;
+            return;
         };
-        let Some(format) = Format::from_name(this.entry.name()) else {
-            this.state = State::Unavailable("Download it to open it in a compatible app.".into());
-            return this;
+        let Some(format) = Format::from_name(self.entry.name()) else {
+            self.state = State::Unavailable("Download it to open it in a compatible app.".into());
+            return;
         };
-        let size = this.entry.size;
+        let size = self.entry.size;
         let limit = format.limit();
         let oversized = size > limit as u64;
         if oversized && !format.allows_partial() {
-            this.state = State::Unavailable(format!(
+            self.state = State::Unavailable(format!(
                 "Files larger than {} can be downloaded for offline viewing.",
                 bytes(limit as u64)
             ));
-            return this;
+            return;
         }
-        let key = this.entry.key.clone();
+        let key = self.entry.key.clone();
         let work = worker(move || {
             let data = client
                 .read_preview(&bucket, &key, limit, oversized)
                 .context("Couldn’t load the file from S3.")?;
             preview::decode(format, data)
         });
-        this.task = Some(cx.spawn_in(window, async move |entity, cx| {
+        self.task = Some(cx.spawn_in(window, async move |entity, cx| {
             let result = work
                 .await
                 .context("The preview stopped.")
@@ -198,7 +203,47 @@ impl Preview {
                 cx.notify();
             });
         }));
-        this
+    }
+
+    fn step_file(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) {
+            return;
+        }
+        let key = self.entry.key.clone();
+        let entry = self
+            .explorer
+            .update(cx, |explorer, cx| {
+                let objects = explorer
+                    .visible_entries(cx)
+                    .into_iter()
+                    .filter(|entry| entry.kind == Kind::Object)
+                    .collect::<Vec<_>>();
+                let index = objects.iter().position(|entry| entry.key == key)?;
+                let index = if forward {
+                    index + 1
+                } else {
+                    index.checked_sub(1)?
+                };
+                let entry = (*objects.get(index)?).clone();
+                explorer.selected = Some((entry.kind, entry.key.clone()));
+                cx.notify();
+                Some(entry)
+            })
+            .ok()
+            .flatten();
+        if let Some(entry) = entry {
+            self.task.take();
+            self.release_picture(cx);
+            self.entry = entry;
+            self.state = State::Loading;
+            self.find = FindState::default();
+            self.find_input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.scroll.set_offset(Point::default());
+            self.zoom = FIT_WIDTH;
+            self.load(window, cx);
+            cx.notify();
+        }
     }
 
     fn release_picture(&mut self, cx: &mut Context<Self>) {
@@ -559,6 +604,12 @@ impl Render for Preview {
             .id("file-preview")
             .track_focus(&self.focus)
             .key_context("FilePreview")
+            .on_action(
+                cx.listener(|this, _: &PreviousFile, window, cx| this.step_file(false, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &NextFile, window, cx| this.step_file(true, window, cx)),
+            )
             .on_action(cx.listener(|this, _: &FindInFile, window, cx| {
                 if this.searchable() {
                     this.find_input

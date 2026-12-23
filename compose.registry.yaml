@@ -1,0 +1,15 @@
+services:
+  s3ui:
+    image: ${S3UI_IMAGE:-roussi/s3ui-web:0.1.0}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${S3UI_PORT:-8080}:8080"
+    env_file:
+      - path: ./s3ui.env
+        required: false
+        format: raw
+    volumes:
+      - s3ui-data:/data
+
+volumes:
+  s3ui-data:

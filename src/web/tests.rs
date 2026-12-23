@@ -169,7 +169,7 @@ fn web_workflow_persists_connections_and_transfers_objects() -> Result<()> {
     let directory = tempfile::tempdir()?;
     runtime.block_on(async {
         let settings = Settings::fixture(Some(directory.path().to_owned()));
-        let app = Arc::new(App::new(settings.clone())?);
+        let app = Arc::new(App::new(settings.clone(), None)?);
         let create = json!({
             "name": "Web fixture", "endpoint": "http://127.0.0.1", "region": "us-east-1",
             "bucket": "web-test-bucket", "access_key": "test-key", "secret": "synthetic-secret", "path_style": true
@@ -181,7 +181,7 @@ fn web_workflow_persists_connections_and_transfers_objects() -> Result<()> {
         let saved = payload(send(&app, Method::POST, "/api/connections", create.to_string()).await).await;
         assert!(saved.get("secret").is_none());
         let id = saved["id"].as_str().unwrap();
-        let reloaded = Arc::new(App::new(settings)?);
+        let reloaded = Arc::new(App::new(settings, None)?);
         #[cfg(unix)]
         assert_eq!(std::fs::metadata(directory.path().join("connections.json"))?.permissions().mode() & 0o777, 0o600);
         let target = format!("?id={id}&bucket=web-test-bucket");
@@ -304,8 +304,73 @@ fn web_workflow_persists_connections_and_transfers_objects() -> Result<()> {
 }
 
 #[tokio::test]
+async fn environment_profile_is_usable_but_cannot_be_edited_or_saved() -> Result<()> {
+    use s3ui::storage::{Credentials, ENVIRONMENT_CONNECTION_ID};
+
+    let environment = Profile::from_credentials(
+        Connection {
+            id: ENVIRONMENT_CONNECTION_ID.into(),
+            credential_id: String::new(),
+            name: "Managed S3".into(),
+            endpoint: "http://127.0.0.1".into(),
+            region: "us-east-1".into(),
+            bucket: "web-test-bucket".into(),
+            access_key: "managed-key".into(),
+            path_style: true,
+        },
+        Credentials {
+            secret: "managed-secret".into(),
+            token: "managed-token".into(),
+        },
+    )?;
+    let directory = tempfile::tempdir()?;
+    let settings = Settings::fixture(Some(directory.path().to_owned()));
+    let app = Arc::new(App::new(settings.clone(), Some(environment))?);
+    let profiles = payload(send(&app, Method::GET, "/api/connections", "").await).await;
+    assert_eq!(profiles[0]["id"], ENVIRONMENT_CONNECTION_ID);
+    assert_eq!(profiles[0]["managed"], true);
+    assert!(profiles[0].get("access_key").is_none());
+    assert!(
+        app.profile_for_bucket(ENVIRONMENT_CONNECTION_ID, Some("web-test-bucket"))
+            .is_ok()
+    );
+    let url = format!("/api/connection?id={ENVIRONMENT_CONNECTION_ID}");
+    for method in [Method::GET, Method::DELETE] {
+        assert_eq!(
+            send(&app, method, &url, "").await.status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    let mut draft = json!({
+        "name": "Saved S3", "endpoint": "http://127.0.0.1", "region": "us-east-1",
+        "access_key": "user-key", "secret": "user-secret"
+    });
+    draft["id"] = json!(ENVIRONMENT_CONNECTION_ID);
+    for route in ["/api/connections", "/api/connections/test"] {
+        assert_eq!(
+            send(&app, Method::POST, route, draft.to_string())
+                .await
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+    draft.as_object_mut().unwrap().remove("id");
+    payload(send(&app, Method::POST, "/api/connections", draft.to_string()).await).await;
+    let persisted = std::fs::read_to_string(directory.path().join("connections.json"))?;
+    assert!(!persisted.contains(ENVIRONMENT_CONNECTION_ID));
+    assert!(!persisted.contains("managed-secret"));
+    assert!(!persisted.contains("managed-token"));
+    let reloaded = Arc::new(App::new(settings, None)?);
+    let profiles = payload(send(&reloaded, Method::GET, "/api/connections", "").await).await;
+    assert_eq!(profiles.as_array().unwrap().len(), 1);
+    assert_eq!(profiles[0]["name"], "Saved S3");
+    Ok(())
+}
+
+#[tokio::test]
 async fn web_rejects_unconfigured_hosts_and_cross_site_api_calls() -> Result<()> {
-    let app = Arc::new(App::new(Settings::fixture(None))?);
+    let app = Arc::new(App::new(Settings::fixture(None), None)?);
     for (host, site) in [
         ("unconfigured.example", "same-origin"),
         ("localhost", "cross-site"),
@@ -334,7 +399,7 @@ async fn web_rejects_unconfigured_hosts_and_cross_site_api_calls() -> Result<()>
 
 #[tokio::test]
 async fn live_reload_version_is_only_exposed_in_dev_mode() -> Result<()> {
-    let mut app = App::new(Settings::fixture(None))?;
+    let mut app = App::new(Settings::fixture(None), None)?;
     let version = "fixture-build-version";
     app.live_reload = Some(version.into());
     let app = Arc::new(app);
@@ -347,7 +412,7 @@ async fn live_reload_version_is_only_exposed_in_dev_mode() -> Result<()> {
     let reply = send(&app, Method::GET, "/__dev/version", "").await;
     assert_eq!(reply.into_body().collect().await?.to_bytes(), version);
 
-    let mut app = App::new(Settings::fixture(None))?;
+    let mut app = App::new(Settings::fixture(None), None)?;
     app.live_reload = None;
     let reply = send(&Arc::new(app), Method::GET, "/__dev/version", "").await;
     assert_eq!(reply.status(), StatusCode::NOT_FOUND);

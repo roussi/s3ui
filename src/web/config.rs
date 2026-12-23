@@ -145,6 +145,19 @@ impl Profile {
         Ok(Self { stored, client })
     }
 
+    pub fn from_credentials(connection: Connection, credentials: Credentials) -> Result<Self> {
+        Self::new(Stored {
+            connection,
+            credentials,
+        })
+    }
+
+    pub fn from_environment() -> Result<Option<Self>> {
+        s3ui::storage::environment_connection()?
+            .map(|(connection, credentials)| Self::from_credentials(connection, credentials))
+            .transpose()
+    }
+
     pub fn id(&self) -> &str {
         &self.stored.connection.id
     }
@@ -213,6 +226,7 @@ pub fn load(directory: Option<&Path>) -> Result<Vec<Profile>> {
     match fs::read(directory.join("connections.json")) {
         Ok(data) => serde_json::from_slice::<Vec<Stored>>(&data)?
             .into_iter()
+            .filter(|stored| stored.connection.id != s3ui::storage::ENVIRONMENT_CONNECTION_ID)
             .map(Profile::new)
             .collect(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),

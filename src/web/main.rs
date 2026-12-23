@@ -35,19 +35,21 @@ struct App {
     settings: Settings,
     live_reload: Option<String>,
     profiles: Mutex<Vec<Profile>>,
+    environment: Option<Profile>,
     uploads: Arc<Semaphore>,
     streams: Arc<Semaphore>,
     downloads: download::Downloads,
 }
 
 impl App {
-    fn new(settings: Settings) -> Result<Self> {
+    fn new(settings: Settings, environment: Option<Profile>) -> Result<Self> {
         let profiles = config::load(settings.directory.as_deref())?;
         Ok(Self {
             settings,
             live_reload: (std::env::var("S3UI_LIVE_RELOAD").as_deref() == Ok("1"))
                 .then(|| uuid::Uuid::new_v4().to_string()),
             profiles: Mutex::new(profiles),
+            environment,
             uploads: Arc::new(Semaphore::new(3)),
             streams: Arc::new(Semaphore::new(12)),
             downloads: download::Downloads::default(),
@@ -55,6 +57,15 @@ impl App {
     }
 
     fn profile(&self, id: &str) -> Result<Profile, ApiError> {
+        if let Some(profile) = &self.environment
+            && profile.id() == id
+        {
+            return Ok(profile.clone());
+        }
+        self.saved_profile(id)
+    }
+
+    fn saved_profile(&self, id: &str) -> Result<Profile, ApiError> {
         self.profiles
             .lock()
             .unwrap()
@@ -88,7 +99,9 @@ impl App {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let app = Arc::new(App::new(Settings::from_env()?)?);
+    let environment = Profile::from_environment()
+        .context("Could not configure the S3 connection from environment variables.")?;
+    let app = Arc::new(App::new(Settings::from_env()?, environment)?);
     let server = TcpListener::bind(app.settings.bind)
         .await
         .with_context(|| format!("Could not start S3UI Web on {}.", app.settings.bind))?;
@@ -248,15 +261,20 @@ where
         (Method::GET, "/api/connections") => {
             let profiles = app.profiles.lock().unwrap();
             json_reply(
-                &profiles
+                &app.environment
                     .iter()
+                    .chain(profiles.iter())
                     .map(|profile| public_connection(profile.connection(), false))
                     .collect::<Vec<_>>(),
             )
         }
         (Method::POST, "/api/connections/test") => {
             let form: ProfileForm = json_body(body).await?;
-            let old = form.id.as_deref().map(|id| app.profile(id)).transpose()?;
+            let old = form
+                .id
+                .as_deref()
+                .map(|id| app.saved_profile(id))
+                .transpose()?;
             blocking(move || {
                 let profile = form.build(old.as_ref()).map_err(ApiError::bad)?;
                 let bucket = &profile.connection().bucket;
@@ -299,7 +317,7 @@ where
             .await
         }
         (Method::GET, "/api/connection") => {
-            let profile = app.profile(&query.id)?;
+            let profile = app.saved_profile(&query.id)?;
             json_reply(&public_connection(profile.connection(), true))
         }
         (Method::DELETE, "/api/connection") => {
@@ -436,6 +454,7 @@ fn public_connection(connection: &Connection, editing: bool) -> serde_json::Valu
     let mut result = json!({
         "id": connection.id, "name": connection.name, "region": connection.region, "bucket": connection.bucket,
         "endpoint": connection.endpoint, "path_style": connection.path_style,
+        "managed": connection.id == s3ui::storage::ENVIRONMENT_CONNECTION_ID,
     });
     if editing {
         result["access_key"] = json!(connection.access_key);

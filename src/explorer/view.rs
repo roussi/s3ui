@@ -321,6 +321,7 @@ impl Explorer {
                             .children(self.connections.iter().map(|connection| {
                                 let id = connection.id.clone();
                                 let edit_id = id.clone();
+                                let managed = id == storage::ENVIRONMENT_CONNECTION_ID;
                                 let active = self.active.as_ref() == Some(&id);
                                 let name = connection.name.clone();
                                 let foreground = if active { BLUE } else { TEXT };
@@ -346,39 +347,47 @@ impl Explorer {
                                             blocked,
                                             cx,
                                         )
-                                        .tooltip(name)
+                                        .tooltip(if managed {
+                                            format!("{name} · Configured by the environment")
+                                        } else {
+                                            name
+                                        })
                                         .on_click(
                                             cx.listener(move |this, _, window, cx| {
                                                 this.activate(Some(id.clone()), window, cx)
                                             }),
                                         ),
                                     )
-                                    .child(
-                                        explorer_button(
-                                            SharedString::from(format!(
-                                                "edit-connection-{edit_id}"
-                                            )),
-                                            gpui::transparent_black(),
-                                            MUTED,
-                                            SIDEBAR_PRESSED,
-                                            0xcddcf0,
-                                            cx,
+                                    .when(!managed, |row| {
+                                        row.child(
+                                            explorer_button(
+                                                SharedString::from(format!(
+                                                    "edit-connection-{edit_id}"
+                                                )),
+                                                gpui::transparent_black(),
+                                                MUTED,
+                                                SIDEBAR_PRESSED,
+                                                0xcddcf0,
+                                                cx,
+                                            )
+                                            .size(px(28.))
+                                            .p_0()
+                                            .flex_shrink_0()
+                                            .child(icon("folder-connection", 15.).text_color(
+                                                paint(
+                                                    cx,
+                                                    if blocked { DISABLED_TEXT } else { 0x000000 },
+                                                ),
+                                            ))
+                                            .tooltip("Edit connection")
+                                            .disabled(blocked)
+                                            .on_click(
+                                                cx.listener(move |this, _, window, cx| {
+                                                    this.edit(Some(edit_id.clone()), window, cx)
+                                                }),
+                                            ),
                                         )
-                                        .size(px(28.))
-                                        .p_0()
-                                        .flex_shrink_0()
-                                        .child(icon("folder-connection", 15.).text_color(paint(
-                                            cx,
-                                            if blocked { DISABLED_TEXT } else { 0x000000 },
-                                        )))
-                                        .tooltip("Edit connection")
-                                        .disabled(blocked)
-                                        .on_click(
-                                            cx.listener(move |this, _, window, cx| {
-                                                this.edit(Some(edit_id.clone()), window, cx)
-                                            }),
-                                        ),
-                                    )
+                                    })
                             }))
                             .child(
                                 nav_row(

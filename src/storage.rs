@@ -58,6 +58,80 @@ pub struct Credentials {
     pub token: String,
 }
 
+pub const ENVIRONMENT_CONNECTION_ID: &str = "environment-s3";
+
+/// Builds a session-only connection from explicitly supplied S3 settings or AWS keys.
+pub fn environment_connection() -> Result<Option<(Connection, Credentials)>> {
+    read_environment_connection(|name| match std::env::var(name) {
+        Ok(value) => Ok(Some(value)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => bail!("{name} must be valid UTF-8."),
+    })
+}
+
+fn read_environment_connection(
+    read: impl Fn(&str) -> Result<Option<String>>,
+) -> Result<Option<(Connection, Credentials)>> {
+    let get = |name| -> Result<Option<String>> {
+        Ok(read(name)?
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty()))
+    };
+    let access_key = get("AWS_ACCESS_KEY_ID")?;
+    let secret = get("AWS_SECRET_ACCESS_KEY")?;
+    let token = get("AWS_SESSION_TOKEN")?;
+    let name = get("S3UI_S3_NAME")?;
+    let bucket = get("S3UI_S3_BUCKET")?;
+    let endpoint_override = get("S3UI_S3_ENDPOINT")?;
+    let path_style = get("S3UI_S3_PATH_STYLE")?;
+    if [
+        &access_key,
+        &secret,
+        &token,
+        &name,
+        &bucket,
+        &endpoint_override,
+        &path_style,
+    ]
+    .into_iter()
+    .all(Option::is_none)
+    {
+        return Ok(None);
+    }
+    let access_key = access_key.context("Set AWS_ACCESS_KEY_ID for the environment connection.")?;
+    let secret = secret.context("Set AWS_SECRET_ACCESS_KEY for the environment connection.")?;
+    let endpoint = match endpoint_override {
+        Some(endpoint) => endpoint,
+        None => get("AWS_ENDPOINT_URL_S3")?.unwrap_or_default(),
+    };
+    let region = match get("AWS_REGION")? {
+        Some(region) => region,
+        None => get("AWS_DEFAULT_REGION")?.unwrap_or_else(|| "us-east-1".into()),
+    };
+    let path_style = match path_style.as_deref() {
+        Some("true" | "1") => true,
+        Some("false" | "0") => false,
+        Some(_) => bail!("Set S3UI_S3_PATH_STYLE to true or false."),
+        None => !endpoint.is_empty(),
+    };
+    Ok(Some((
+        Connection {
+            id: ENVIRONMENT_CONNECTION_ID.into(),
+            credential_id: String::new(),
+            name: name.unwrap_or_else(|| "Environment S3".into()),
+            endpoint,
+            region,
+            bucket: bucket.unwrap_or_default(),
+            access_key,
+            path_style,
+        },
+        Credentials {
+            secret,
+            token: token.unwrap_or_default(),
+        },
+    )))
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Entry {
     pub key: String,
@@ -1039,7 +1113,10 @@ pub fn load_connections() -> Result<Vec<Connection>> {
     };
     match fs::read(path) {
         Ok(bytes) => {
-            Ok(serde_json::from_slice(&bytes).context("Could not read saved connections.")?)
+            let mut profiles: Vec<Connection> =
+                serde_json::from_slice(&bytes).context("Could not read saved connections.")?;
+            profiles.retain(|connection| connection.id != ENVIRONMENT_CONNECTION_ID);
+            Ok(profiles)
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(error) => Err(error.into()),
@@ -1055,7 +1132,11 @@ pub fn save_connections(connections: &[Connection]) -> Result<()> {
         .context("Could not locate the connections folder.")?;
     fs::create_dir_all(folder)?;
     let mut file = tempfile::NamedTempFile::new_in(folder)?;
-    serde_json::to_writer_pretty(&mut file, connections)?;
+    let saved: Vec<_> = connections
+        .iter()
+        .filter(|connection| connection.id != ENVIRONMENT_CONNECTION_ID)
+        .collect();
+    serde_json::to_writer_pretty(&mut file, &saved)?;
     file.flush()?;
     file.persist(path)
         .context("Could not save connection settings.")?;
@@ -1111,6 +1192,46 @@ pub fn format_date(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn environment_connection_requires_both_keys_and_supports_custom_endpoints() -> Result<()> {
+        let read = |vars: &[(&str, &str)]| {
+            read_environment_connection(|name| {
+                Ok(vars
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| (*value).to_owned()))
+            })
+        };
+        assert!(read(&[("AWS_REGION", "eu-west-3")])?.is_none());
+        assert!(read(&[("AWS_ACCESS_KEY_ID", "fixture")]).is_err());
+        let keys = [
+            ("AWS_ACCESS_KEY_ID", "fixture"),
+            ("AWS_SECRET_ACCESS_KEY", "fixture-secret"),
+        ];
+        let (aws, _) = read(&keys)?.unwrap();
+        assert_eq!(aws.region, "us-east-1");
+        assert!(!aws.path_style);
+        let mut settings = keys.to_vec();
+        settings.extend([
+            ("AWS_REGION", "eu-west-3"),
+            ("AWS_DEFAULT_REGION", "us-east-2"),
+            ("AWS_SESSION_TOKEN", "fixture-token"),
+            ("AWS_ENDPOINT_URL_S3", "https://s3-fallback.example"),
+            ("S3UI_S3_ENDPOINT", "https://s3.example"),
+            ("S3UI_S3_BUCKET", "fixture-bucket"),
+        ]);
+        let (connection, credentials) = read(&settings)?.unwrap();
+        assert_eq!(connection.id, ENVIRONMENT_CONNECTION_ID);
+        assert_eq!(connection.bucket, "fixture-bucket");
+        assert_eq!(connection.endpoint, "https://s3.example");
+        assert_eq!(connection.region, "eu-west-3");
+        assert!(connection.path_style);
+        assert_eq!(credentials.token, "fixture-token");
+        settings.push(("S3UI_S3_PATH_STYLE", "false"));
+        assert!(!read(&settings)?.unwrap().0.path_style);
+        Ok(())
+    }
+
     use super::*;
     use ureq::unversioned::transport::set_handler_cb;
 

@@ -208,7 +208,7 @@ impl Explorer {
                 cx.notify();
             }
         });
-        let (connections, error) = match storage::load_connections() {
+        let (mut connections, error) = match storage::load_connections() {
             Ok(connections) => (connections, None),
             Err(error) => (Vec::new(), Some(error.to_string())),
         };
@@ -216,13 +216,31 @@ impl Explorer {
             Ok(pins) => (pins, None),
             Err(error) => (Vec::new(), Some(error.to_string())),
         };
+        let mut clients = HashMap::new();
+        let environment = storage::environment_connection().and_then(|draft| {
+            draft
+                .map(|(connection, credentials)| {
+                    let client = Arc::new(S3::new(connection.clone(), credentials)?);
+                    Ok((connection, client))
+                })
+                .transpose()
+        });
+        let environment_error = match environment {
+            Ok(Some((connection, client))) => {
+                clients.insert(connection.id.clone(), client);
+                connections.insert(0, connection);
+                None
+            }
+            Ok(None) => None,
+            Err(error) => Some(format!("Environment connection: {error:#}")),
+        };
         let mut this = Self {
             focus,
             search,
             _subscription: subscription,
             active: None,
             pins,
-            clients: HashMap::new(),
+            clients,
             connections,
             location: demo_root(),
             history: Vec::new(),
@@ -255,7 +273,7 @@ impl Explorer {
         } else {
             this.fetch(false, cx);
         }
-        if let Some(error) = error.or(pin_error) {
+        if let Some(error) = environment_error.or(error).or(pin_error) {
             this.report("Connection settings", error, true);
         }
         this
@@ -391,6 +409,9 @@ impl Explorer {
     }
 
     fn edit(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if id.as_deref() == Some(storage::ENVIRONMENT_CONNECTION_ID) {
+            return;
+        }
         let connection = id.and_then(|id| self.connections.iter().find(|c| c.id == id));
         let form = Form::new(connection, window, cx);
         form.name.update(cx, |input, cx| input.focus(window, cx));

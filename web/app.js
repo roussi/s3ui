@@ -481,8 +481,9 @@ function renderConnections() {
     const activate = button('', 'connection-name', () => selectProfile(profile), 'database');
     activate.append(element('span', '', profile.name));
     if (model.profile?.id === profile.id) activate.setAttribute('aria-current', 'true');
-    activate.title = profile.name;
-    row.append(activate, iconButton('Edit ' + profile.name, 'folder-connection', () => openConnection(profile)));
+    activate.title = profile.managed ? profile.name + ' · Configured by the environment' : profile.name;
+    row.append(activate);
+    if (!profile.managed) row.append(iconButton('Edit ' + profile.name, 'folder-connection', () => openConnection(profile)));
     return row;
   }));
 }
